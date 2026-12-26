@@ -1,0 +1,50 @@
+name: Build Installers (Linux, Windows, macOS)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            formats: deb
+          - os: windows-latest
+            formats: nsis
+          - os: macos-latest
+            formats: dmg
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux capture dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb1-dev libxrandr-dev libpipewire-0.3-dev libclang-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        working-directory: sender
+        run: cargo build --release
+
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked
+
+      - name: Package installer
+        working-directory: sender
+        run: cargo packager --release --formats ${{ matrix.formats }}
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenlan-${{ runner.os }}
+          path: dist/*

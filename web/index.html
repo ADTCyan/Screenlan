@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ScreenLAN — Écran supplémentaire en réseau local</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Écran de connexion -->
+  <main id="connect-view" class="connect-view">
+    <div class="card">
+      <div class="brand">
+        <div class="logo">SL</div>
+        <div>
+          <h1>ScreenLAN</h1>
+          <p class="subtitle">Transformez ce PC en écran supplémentaire via LAN</p>
+        </div>
+      </div>
+
+      <div id="https-warning" class="alert alert-warning hidden">
+        <strong>Page ouverte en HTTPS :</strong> les navigateurs bloquent les connexions directes
+        <code>ws://</code> vers une IP locale.
+        <div class="alert-actions">
+          <button type="button" id="switch-http-btn" class="btn btn-sm">Ouvrir en HTTP</button>
+          <span class="hint">Ou autorisez le « Contenu non sécurisé » dans les paramètres du site.</span>
+        </div>
+      </div>
+
+      <form id="connect-form" class="form">
+        <div class="input-row">
+          <div class="field field-ip">
+            <label for="host-input">IP locale du PC émetteur</label>
+            <input
+              id="host-input"
+              type="text"
+              placeholder="192.168.1.42"
+              autocomplete="off"
+              spellcheck="false"
+              required
+            />
+          </div>
+          <div class="field field-port">
+            <label for="port-input">Port</label>
+            <input
+              id="port-input"
+              type="number"
+              min="1"
+              max="65535"
+              value="9876"
+              required
+            />
+          </div>
+        </div>
+
+        <button type="submit" id="connect-btn" class="btn btn-primary">
+          Se connecter à l'écran
+        </button>
+
+        <div id="connect-error" class="alert alert-error hidden"></div>
+      </form>
+
+      <div id="recent-container" class="recent hidden">
+        <span class="recent-label">Connexions récentes :</span>
+        <div id="recent-list" class="recent-list"></div>
+      </div>
+
+      <div class="help-box">
+        <p><strong>Comment démarrer :</strong></p>
+        <ol>
+          <li>Lancez <code>screenlan-sender</code> sur le PC qui envoie son écran.</li>
+          <li>Recopiez l'adresse IP locale affichée dans le terminal (ex. <code>192.168.1.42</code>).</li>
+          <li>Cliquez sur <strong>Se connecter</strong> puis passez en <strong>Plein écran</strong>.</li>
+        </ol>
+      </div>
+    </div>
+  </main>
+
+  <!-- Vue flux vidéo plein écran -->
+  <section id="viewer-view" class="viewer-view hidden">
+    <header id="hud" class="hud">
+      <div class="hud-left">
+        <span id="status-dot" class="status-dot connected"></span>
+        <span id="endpoint-label" class="endpoint-label"></span>
+        <div class="stats">
+          <span id="stat-res">--×--</span>
+          <span class="sep">·</span>
+          <span id="stat-fps">0 FPS</span>
+          <span class="sep">·</span>
+          <span id="stat-rtt">-- ms</span>
+          <span class="sep">·</span>
+          <span id="stat-bitrate">0.0 Mbps</span>
+        </div>
+      </div>
+
+      <div class="hud-controls">
+        <label class="ctrl">
+          <span>Écran</span>
+          <select id="monitor-select"></select>
+        </label>
+
+        <label class="ctrl">
+          <span>FPS</span>
+          <select id="fps-select">
+            <option value="15">15</option>
+            <option value="30" selected>30</option>
+            <option value="60">60</option>
+          </select>
+        </label>
+
+        <label class="ctrl">
+          <span>Échelle</span>
+          <select id="scale-select">
+            <option value="0.5">50%</option>
+            <option value="0.75">75%</option>
+            <option value="1" selected>100%</option>
+          </select>
+        </label>
+
+        <label class="ctrl ctrl-range">
+          <span>Qualité <strong id="quality-value">75%</strong></span>
+          <input id="quality-range" type="range" min="30" max="95" step="5" value="75" />
+        </label>
+
+        <button type="button" id="fit-btn" class="btn btn-sm" title="Changer le mode d'ajustement">
+          Ajuster
+        </button>
+        <button type="button" id="fullscreen-btn" class="btn btn-sm btn-primary">
+          Plein écran
+        </button>
+        <button type="button" id="disconnect-btn" class="btn btn-sm btn-danger">
+          Déconnecter
+        </button>
+      </div>
+    </header>
+
+    <div id="canvas-wrap" class="canvas-wrap">
+      <canvas id="screen-canvas"></canvas>
+      <div id="overlay-status" class="overlay-status hidden">
+        <div class="spinner"></div>
+        <p id="overlay-message">Connexion en cours…</p>
+      </div>
+    </div>
+  </section>
+
+  <script src="app.js"></script>
+</body>
+</html>

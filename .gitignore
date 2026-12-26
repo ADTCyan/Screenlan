@@ -1,0 +1,14 @@
+# Rust build artifacts
+/sender/target/
+**/*.rs.bk
+
+# Packaged installers and build outputs
+/dist/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

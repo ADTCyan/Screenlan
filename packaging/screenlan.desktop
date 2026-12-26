@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=ScreenLAN
+Comment=Transformez un autre PC en écran supplémentaire via LAN
+Exec=/usr/bin/screenlan-sender
+Icon=screenlan
+Terminal=false
+Type=Application
+Categories=Utility;Network;Video;
+StartupWMClass=ScreenLAN

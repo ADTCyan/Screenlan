@@ -1,0 +1,737 @@
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+
+use crate::capture::MonitorInfo;
+use crate::server::{detect_local_ip, probe_monitors, start_server, RunningServer, StreamConfig};
+use crate::virtual_display::{
+    create_virtual_display, detect_status, remove_virtual_display, VirtualDisplayPosition,
+    VirtualDisplayStatus,
+};
+
+const RECEIVER_BASE_URL: &str = "http://screenlan.adt-app.fr/";
+
+pub struct ScreenLanApp {
+    local_ip: String,
+    port_text: String,
+    config: StreamConfig,
+    test_pattern: bool,
+    monitors: Vec<MonitorInfo>,
+    server: Option<RunningServer>,
+    status_error: Option<String>,
+    copied_feedback: Option<(String, std::time::Instant)>,
+    logs_cache: Vec<String>,
+    vdisp_status: VirtualDisplayStatus,
+    vdisp_res_index: usize,
+    vdisp_pos: VirtualDisplayPosition,
+    vdisp_feedback: Option<String>,
+}
+
+const VDISP_PRESETS: &[(u32, u32, &str)] = &[
+    (1280, 720, "1280x720 (HD)"),
+    (1600, 900, "1600x900"),
+    (1920, 1080, "1920x1080 (Full HD)"),
+    (2560, 1440, "2560x1440 (QHD)"),
+];
+
+impl ScreenLanApp {
+    pub fn new(initial_port: u16, initial_config: StreamConfig, test_pattern: bool) -> Self {
+        let local_ip = detect_local_ip();
+        let (monitors, status_error) = match probe_monitors(test_pattern) {
+            Ok(list) => (list, None),
+            Err(err) => (Vec::new(), Some(err)),
+        };
+
+        Self {
+            local_ip,
+            port_text: initial_port.to_string(),
+            config: initial_config,
+            test_pattern,
+            monitors,
+            server: None,
+            status_error,
+            copied_feedback: None,
+            logs_cache: vec!["Prêt. Cliquez sur « Démarrer la diffusion ».".to_string()],
+            vdisp_status: detect_status(),
+            vdisp_res_index: 2, // 1920x1080 default
+            vdisp_pos: VirtualDisplayPosition::RightOfPrimary,
+            vdisp_feedback: None,
+        }
+    }
+
+    fn refresh_monitors(&mut self) {
+        self.local_ip = detect_local_ip();
+        match probe_monitors(self.test_pattern) {
+            Ok(list) => {
+                if self.config.monitor >= list.len() {
+                    self.config.monitor = 0;
+                }
+                self.monitors = list;
+                self.status_error = None;
+            }
+            Err(err) => {
+                self.status_error = Some(err);
+            }
+        }
+    }
+
+    fn toggle_streaming(&mut self) {
+        if let Some(srv) = self.server.take() {
+            srv.stop();
+            self.logs_cache.push("Diffusion arrêtée.".to_string());
+            return;
+        }
+
+        let port: u16 = match self.port_text.trim().parse() {
+            Ok(p) if p > 0 => p,
+            _ => {
+                self.status_error =
+                    Some("Port invalide (entrez un nombre entre 1 et 65535).".to_string());
+                return;
+            }
+        };
+
+        self.local_ip = detect_local_ip();
+        match start_server(port, self.config.clone(), self.test_pattern) {
+            Ok(srv) => {
+                self.monitors = srv.state.monitors.lock().unwrap().clone();
+                self.config = srv.state.config.lock().unwrap().clone();
+                self.server = Some(srv);
+                self.status_error = None;
+            }
+            Err(err) => {
+                self.status_error = Some(err);
+            }
+        }
+    }
+
+    fn sync_live_config(&self) {
+        if let Some(srv) = &self.server {
+            if let Ok(mut cfg) = srv.state.config.lock() {
+                *cfg = self.config.clone();
+            }
+        }
+    }
+}
+
+/// Custom frameless dark title bar with crisp vector minimize/close icons
+/// (avoids Wayland CSD missing-glyph square icons).
+fn draw_title_bar(ctx: &egui::Context, is_running: bool, clients_count: usize) {
+    egui::TopBottomPanel::top("custom_title_bar")
+        .exact_height(40.0)
+        .frame(
+            egui::Frame::new()
+                .fill(Color32::from_rgb(15, 21, 35))
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+                ))
+                .inner_margin(egui::Margin::symmetric(12, 0)),
+        )
+        .show(ctx, |ui| {
+            let full_rect = ui.max_rect();
+
+            ui.horizontal_centered(|ui| {
+                // Small brand badge
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(56, 189, 248))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("SL")
+                                .size(11.5)
+                                .strong()
+                                .color(Color32::from_rgb(8, 47, 73)),
+                        );
+                    });
+
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("ScreenLAN — Émetteur")
+                        .size(13.5)
+                        .strong()
+                        .color(Color32::from_rgb(241, 245, 249)),
+                );
+
+                // Status pill with vector dot
+                ui.add_space(8.0);
+                let (dot_color, pill_bg, pill_fg, pill_text) = if is_running {
+                    (
+                        Color32::from_rgb(34, 197, 94),
+                        Color32::from_rgba_unmultiplied(34, 197, 94, 34),
+                        Color32::from_rgb(74, 222, 128),
+                        format!("EN DIFFUSION ({clients_count})"),
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(148, 163, 184),
+                        Color32::from_rgba_unmultiplied(148, 163, 184, 24),
+                        Color32::from_rgb(148, 163, 184),
+                        "ARRÊTÉ".to_string(),
+                    )
+                };
+
+                egui::Frame::new()
+                    .fill(pill_bg)
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (dot_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                            ui.painter()
+                                .circle_filled(dot_rect.center(), 3.5, dot_color);
+                            ui.label(RichText::new(pill_text).size(11.0).strong().color(pill_fg));
+                        });
+                    });
+
+                // Window controls on the right
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Close button (vector X)
+                    let (close_rect, close_resp) =
+                        ui.allocate_exact_size(Vec2::new(28.0, 26.0), Sense::click());
+                    if close_resp.hovered() {
+                        ui.painter().rect_filled(
+                            close_rect,
+                            CornerRadius::same(6),
+                            Color32::from_rgb(220, 38, 38),
+                        );
+                    }
+                    let x_color = if close_resp.hovered() {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_rgb(203, 213, 225)
+                    };
+                    let c = close_rect.center();
+                    let r = 4.5_f32;
+                    let stroke = Stroke::new(1.8_f32, x_color);
+                    ui.painter()
+                        .line_segment([Pos2::new(c.x - r, c.y - r), Pos2::new(c.x + r, c.y + r)], stroke);
+                    ui.painter()
+                        .line_segment([Pos2::new(c.x + r, c.y - r), Pos2::new(c.x - r, c.y + r)], stroke);
+                    if close_resp.on_hover_text("Fermer").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+
+                    ui.add_space(4.0);
+
+                    // Minimize button (vector line)
+                    let (min_rect, min_resp) =
+                        ui.allocate_exact_size(Vec2::new(28.0, 26.0), Sense::click());
+                    if min_resp.hovered() {
+                        ui.painter().rect_filled(
+                            min_rect,
+                            CornerRadius::same(6),
+                            Color32::from_rgb(39, 52, 78),
+                        );
+                    }
+                    let mc = min_rect.center();
+                    ui.painter().line_segment(
+                        [Pos2::new(mc.x - 5.0, mc.y + 1.0), Pos2::new(mc.x + 5.0, mc.y + 1.0)],
+                        Stroke::new(1.8_f32, Color32::from_rgb(203, 213, 225)),
+                    );
+                    if min_resp.on_hover_text("Réduire").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+
+                    // Draggable empty space in the middle of the title bar
+                    let drag_width = (ui.available_width()).max(0.0);
+                    let drag_rect = Rect::from_min_size(
+                        Pos2::new(ui.cursor().left(), full_rect.top()),
+                        Vec2::new(drag_width, full_rect.height()),
+                    );
+                    let drag_resp = ui.interact(drag_rect, ui.id().with("title_drag"), Sense::drag());
+                    if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                });
+            });
+        });
+}
+
+fn setup_theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = Color32::from_rgb(11, 15, 25);
+    visuals.window_fill = Color32::from_rgb(11, 15, 25);
+    visuals.extreme_bg_color = Color32::from_rgb(28, 38, 59);
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(28, 38, 59);
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(42, 56, 84);
+    visuals.widgets.active.bg_fill = Color32::from_rgb(56, 189, 248);
+    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(28, 38, 59);
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(42, 56, 84);
+    visuals.selection.bg_fill = Color32::from_rgb(14, 165, 233);
+    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(125, 211, 252));
+    ctx.set_visuals(visuals);
+}
+
+impl eframe::App for ScreenLanApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(srv) = self.server.take() {
+            srv.stop();
+        }
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.server.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(400));
+        }
+
+        let (is_running, clients_count, active_port) = if let Some(srv) = &self.server {
+            let running = srv.state.running.load(Ordering::Relaxed);
+            let clients = srv.state.active_clients.load(Ordering::Relaxed);
+            if let Ok(logs) = srv.state.logs.lock() {
+                self.logs_cache = logs.clone();
+            }
+            (running, clients, srv.port)
+        } else {
+            (false, 0, self.port_text.trim().parse().unwrap_or(9876))
+        };
+
+        if let Some((_, since)) = &self.copied_feedback {
+            if since.elapsed() > Duration::from_secs(2) {
+                self.copied_feedback = None;
+            }
+        }
+
+        draw_title_bar(ctx, is_running, clients_count);
+
+        let card_frame = egui::Frame::new()
+            .fill(Color32::from_rgb(19, 26, 42))
+            .stroke(Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+            ))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::same(16));
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(11, 15, 25))
+                    .inner_margin(egui::Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    // --- Connection info card ---
+                    card_frame.show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new("ADRESSE DE CONNEXION (PC RÉCEPTEUR)")
+                                .size(11.0)
+                                .strong()
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                        ui.add_space(8.0);
+
+                        let endpoint = format!("{}:{}", self.local_ip, active_port);
+                        let receiver_url = format!(
+                            "{}?host={}&port={}",
+                            RECEIVER_BASE_URL, self.local_ip, active_port
+                        );
+
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(&endpoint)
+                                    .font(FontId::monospace(20.0))
+                                    .strong()
+                                    .color(Color32::from_rgb(56, 189, 248)),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("Copier le lien").clicked() {
+                                        ctx.copy_text(receiver_url.clone());
+                                        self.copied_feedback = Some((
+                                            "Lien copié !".to_string(),
+                                            std::time::Instant::now(),
+                                        ));
+                                    }
+                                    if ui.button("Copier l'IP").clicked() {
+                                        ctx.copy_text(self.local_ip.clone());
+                                        self.copied_feedback = Some((
+                                            "IP copiée !".to_string(),
+                                            std::time::Instant::now(),
+                                        ));
+                                    }
+                                },
+                            );
+                        });
+
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("Page réceptrice :")
+                                    .size(12.0)
+                                    .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                            ui.hyperlink_to(
+                                RichText::new(&receiver_url)
+                                    .size(12.0)
+                                    .color(Color32::from_rgb(125, 211, 252)),
+                                &receiver_url,
+                            );
+                        });
+
+                        if let Some((msg, _)) = &self.copied_feedback {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(msg)
+                                    .size(12.0)
+                                    .color(Color32::from_rgb(74, 222, 128)),
+                            );
+                        }
+                    });
+
+                    ui.add_space(12.0);
+
+                    // --- Primary Start / Stop Button (custom smooth hover, zero flicker) ---
+                    let (btn_rect, btn_resp) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 44.0),
+                        Sense::click(),
+                    );
+                    let (base_bg, hover_bg, text_color, btn_label) = if is_running {
+                        (
+                            Color32::from_rgb(220, 38, 38),
+                            Color32::from_rgb(239, 68, 68),
+                            Color32::WHITE,
+                            "Arrêter la diffusion",
+                        )
+                    } else {
+                        (
+                            Color32::from_rgb(56, 189, 248),
+                            Color32::from_rgb(14, 165, 233),
+                            Color32::from_rgb(8, 47, 73),
+                            "Démarrer la diffusion",
+                        )
+                    };
+                    let fill = if btn_resp.hovered() { hover_bg } else { base_bg };
+                    ui.painter()
+                        .rect_filled(btn_rect, CornerRadius::same(10), fill);
+                    ui.painter().text(
+                        btn_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        btn_label,
+                        FontId::proportional(15.0),
+                        text_color,
+                    );
+                    if btn_resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if btn_resp.clicked() {
+                        self.toggle_streaming();
+                    }
+
+                    if let Some(err) = &self.status_error {
+                        ui.add_space(10.0);
+                        egui::Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(239, 68, 68, 35))
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(239, 68, 68, 110),
+                            ))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(err)
+                                        .size(12.5)
+                                        .color(Color32::from_rgb(254, 202, 202)),
+                                );
+                            });
+                    }
+
+                    ui.add_space(12.0);
+
+                    // --- Settings Card ---
+                    card_frame.show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("PARAMÈTRES DE CAPTURE")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .add_enabled(!is_running, egui::Button::new("Actualiser"))
+                                        .clicked()
+                                    {
+                                        self.refresh_monitors();
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(10.0);
+
+                        let mut changed = false;
+
+                        egui::Grid::new("settings_grid")
+                            .num_columns(2)
+                            .spacing([14.0, 10.0])
+                            .show(ui, |ui| {
+                                ui.label("Écran à diffuser");
+                                let current_label = self
+                                    .monitors
+                                    .get(self.config.monitor)
+                                    .map(|m| format!("{} ({}x{})", m.name, m.width, m.height))
+                                    .unwrap_or_else(|| "Aucun écran détecté".to_string());
+
+                                egui::ComboBox::from_id_salt("monitor_combo")
+                                    .selected_text(current_label)
+                                    .width(260.0)
+                                    .show_ui(ui, |ui| {
+                                        for m in &self.monitors {
+                                            let label =
+                                                format!("{} ({}x{})", m.name, m.width, m.height);
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.config.monitor,
+                                                    m.index,
+                                                    label,
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                        }
+                                    });
+                                ui.end_row();
+
+                                ui.label("Port TCP");
+                                ui.add_enabled(
+                                    !is_running,
+                                    egui::TextEdit::singleline(&mut self.port_text)
+                                        .desired_width(100.0),
+                                );
+                                ui.end_row();
+
+                                ui.label("Images / seconde");
+                                ui.horizontal(|ui| {
+                                    for fps in [15u32, 30, 60] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.config.fps,
+                                                fps,
+                                                format!("{fps} FPS"),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+
+                                ui.label("Qualité JPEG");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut self.config.quality, 30..=95)
+                                            .suffix("%"),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                                ui.end_row();
+
+                                ui.label("Échelle");
+                                ui.horizontal(|ui| {
+                                    for (val, txt) in
+                                        [(0.5f32, "50%"), (0.75, "75%"), (1.0, "100%")]
+                                    {
+                                        let selected = (self.config.scale - val).abs() < 0.05;
+                                        if ui.selectable_label(selected, txt).clicked() {
+                                            self.config.scale = val;
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+
+                                ui.label("Mode test");
+                                if ui
+                                    .add_enabled(
+                                        !is_running,
+                                        egui::Checkbox::new(
+                                            &mut self.test_pattern,
+                                            "Diffuser la mire animée (test réseau)",
+                                        ),
+                                    )
+                                    .changed()
+                                {
+                                    self.refresh_monitors();
+                                }
+                                ui.end_row();
+                            });
+
+                        if changed {
+                            self.sync_live_config();
+                        }
+                    });
+
+                    ui.add_space(12.0);
+
+                    // --- Virtual Secondary Display Card ---
+                    card_frame.show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("ÉCRAN VIRTUEL SECONDAIRE")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let badge_txt = if self.vdisp_status.active {
+                                        "Actif"
+                                    } else {
+                                        "Inactif"
+                                    };
+                                    let badge_col = if self.vdisp_status.active {
+                                        Color32::from_rgb(74, 222, 128)
+                                    } else {
+                                        Color32::from_rgb(148, 163, 184)
+                                    };
+                                    ui.label(RichText::new(badge_txt).size(11.5).strong().color(badge_col));
+                                },
+                            );
+                        });
+                        ui.add_space(8.0);
+
+                        ui.horizontal_wrapped(|ui| {
+                            let (_, _, res_label) = VDISP_PRESETS[self.vdisp_res_index];
+                            egui::ComboBox::from_id_salt("vdisp_res")
+                                .selected_text(res_label)
+                                .width(155.0)
+                                .show_ui(ui, |ui| {
+                                    for (idx, (_, _, label)) in VDISP_PRESETS.iter().enumerate() {
+                                        ui.selectable_value(&mut self.vdisp_res_index, idx, *label);
+                                    }
+                                });
+
+                            ui.selectable_value(
+                                &mut self.vdisp_pos,
+                                VirtualDisplayPosition::RightOfPrimary,
+                                "À droite",
+                            );
+                            ui.selectable_value(
+                                &mut self.vdisp_pos,
+                                VirtualDisplayPosition::LeftOfPrimary,
+                                "À gauche",
+                            );
+
+                            if self.vdisp_status.active {
+                                if ui.button("Supprimer l'écran virtuel").clicked() {
+                                    let name = self
+                                        .vdisp_status
+                                        .output_name
+                                        .clone()
+                                        .unwrap_or_else(|| "VIRTUAL1".to_string());
+                                    match remove_virtual_display(&name) {
+                                        Ok(msg) => {
+                                            self.vdisp_feedback = Some(msg);
+                                            self.vdisp_status = detect_status();
+                                            self.refresh_monitors();
+                                        }
+                                        Err(err) => self.vdisp_feedback = Some(err),
+                                    }
+                                }
+                            } else if ui.button("Créer un écran virtuel").clicked() {
+                                let (w, h, _) = VDISP_PRESETS[self.vdisp_res_index];
+                                match create_virtual_display(w, h, self.vdisp_pos) {
+                                    Ok(msg) => {
+                                        self.vdisp_feedback = Some(msg);
+                                        self.vdisp_status = detect_status();
+                                        self.test_pattern = false;
+                                        self.refresh_monitors();
+                                        if self.monitors.len() > 1 {
+                                            self.config.monitor = self.monitors.len() - 1;
+                                        }
+                                    }
+                                    Err(err) => self.vdisp_feedback = Some(err),
+                                }
+                            }
+                        });
+
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(&self.vdisp_status.driver_hint)
+                                .size(11.5)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                        if let Some(url) = self.vdisp_status.driver_url {
+                            ui.hyperlink_to(
+                                RichText::new("Télécharger / configurer le pilote d'écran virtuel")
+                                    .size(11.5)
+                                    .color(Color32::from_rgb(56, 189, 248)),
+                                url,
+                            );
+                        }
+                        if let Some(fb) = &self.vdisp_feedback {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(fb)
+                                    .size(11.5)
+                                    .color(Color32::from_rgb(253, 224, 71)),
+                            );
+                        }
+                    });
+
+                    ui.add_space(12.0);
+
+                    // --- Activity Log Card ---
+                    card_frame.show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new("JOURNAL D'ACTIVITÉ")
+                                .size(11.0)
+                                .strong()
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                        ui.add_space(6.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(95.0)
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                for line in &self.logs_cache {
+                                    ui.label(
+                                        RichText::new(line)
+                                            .font(FontId::monospace(11.5))
+                                            .color(Color32::from_rgb(203, 213, 225)),
+                                    );
+                                }
+                            });
+                    });
+                });
+            });
+    }
+}
+
+pub fn run_gui(port: u16, config: StreamConfig, test_pattern: bool) -> Result<(), String> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("ScreenLAN — Émetteur")
+            .with_decorations(false)
+            .with_inner_size([560.0, 720.0])
+            .with_min_inner_size([480.0, 560.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "ScreenLAN",
+        options,
+        Box::new(move |cc| {
+            setup_theme(&cc.egui_ctx);
+            Ok(Box::new(ScreenLanApp::new(port, config, test_pattern)))
+        }),
+    )
+    .map_err(|e| format!("Erreur d'ouverture de l'interface graphique : {e}"))
+}

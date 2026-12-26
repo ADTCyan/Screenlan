@@ -1,0 +1,21 @@
+name = "ScreenLAN"
+identifier = "fr.adt-app.screenlan"
+out_dir = "../dist"
+version = "0.2.0"
+authors = ["ScreenLAN"]
+description = "Transformez un autre PC en écran supplémentaire via LAN"
+homepage = "http://screenlan.adt-app.fr/"
+icons = ["assets/icon.png"]
+
+[[binaries]]
+path = "target/release/screenlan-sender"
+main = true
+
+[deb]
+desktop_template = "../packaging/screenlan.desktop"
+section = "utils"
+priority = "optional"
+
+[nsis]
+installer_mode = "currentUser"
+languages = ["French", "English"]

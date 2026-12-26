@@ -1,0 +1,30 @@
+[package]
+name = "screenlan-sender"
+version = "0.2.0"
+edition = "2021"
+description = "ScreenLAN — Diffusez votre écran en LAN vers un autre PC via navigateur"
+
+[features]
+default = ["native-capture"]
+native-capture = ["dep:xcap"]
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+clap = { version = "4.5", features = ["derive"] }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+futures-util = "0.3"
+jpeg-encoder = "0.6"
+local-ip-address = "0.6"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors"] }
+xcap = { version = "0.11", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["randr"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
