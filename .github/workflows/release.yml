@@ -43,6 +43,13 @@ jobs:
         working-directory: sender
         run: cargo packager --release --formats ${{ matrix.formats }}
 
+      - name: Collect installers into dist/
+        shell: bash
+        run: |
+          mkdir -p dist
+          find sender/target/release -maxdepth 1 \( -name '*.deb' -o \( -name '*.exe' ! -name 'screenlan-sender.exe' \) -o -name '*.dmg' \) -exec cp -v {} dist/ \;
+          ls -la dist/
+
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:

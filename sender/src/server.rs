@@ -132,44 +132,40 @@ pub fn start_server(
     initial_config: StreamConfig,
     test_pattern: bool,
 ) -> Result<RunningServer, String> {
-    let mut capturer = Capturer::new(initial_config.monitor, test_pattern, 1280, 720)?;
-    let monitors = capturer.list_monitors();
-
-    let mut cfg = initial_config;
-    cfg.fps = cfg.fps.clamp(1, 60);
-    cfg.quality = cfg.quality.clamp(20, 98);
-    cfg.scale = cfg.scale.clamp(0.25, 1.0);
-    cfg.monitor = capturer.active_monitor();
-
-    let (frame_tx, _) = broadcast::channel::<Arc<Vec<u8>>>(2);
-    let stop_flag = Arc::new(AtomicBool::new(false));
-
-    let state = Arc::new(SharedServerState {
-        frame_tx,
-        config: Mutex::new(cfg.clone()),
-        monitors: Mutex::new(monitors),
-        active_clients: AtomicUsize::new(0),
-        running: AtomicBool::new(true),
-        logs: Mutex::new(Vec::new()),
-    });
-
-    // Verify TCP port can be bound synchronously before returning Ok
+    // Verify TCP port can be bound synchronously before spawning threads
     let std_listener = std::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
         .map_err(|e| format!("Impossible d'ouvrir le port {port} : {e}"))?;
     std_listener
         .set_nonblocking(true)
         .map_err(|e| format!("Erreur socket non-bloquant : {e}"))?;
 
-    let ip = detect_local_ip();
-    state.push_log(format!(
-        "Serveur démarré sur {ip}:{port}{}",
-        if test_pattern { " (mire de test)" } else { "" }
-    ));
+    // Initialize Capturer inside the capture thread so !Send platform handles (e.g. Windows HMONITOR)
+    // never cross thread boundaries.
+    let initial_monitor = initial_config.monitor;
+    let (init_tx, init_rx) =
+        std::sync::mpsc::channel::<Result<(Vec<MonitorInfo>, usize), String>>();
+    let (state_tx, state_rx) =
+        std::sync::mpsc::channel::<(Arc<SharedServerState>, Arc<AtomicBool>)>();
 
-    // Capture thread
-    let capture_state = Arc::clone(&state);
-    let capture_stop = Arc::clone(&stop_flag);
     std::thread::spawn(move || {
+        let mut capturer = match Capturer::new(initial_monitor, test_pattern, 1280, 720) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = init_tx.send(Err(e));
+                return;
+            }
+        };
+
+        let monitors = capturer.list_monitors();
+        let active_monitor = capturer.active_monitor();
+        if init_tx.send(Ok((monitors, active_monitor))).is_err() {
+            return;
+        }
+
+        let Ok((capture_state, capture_stop)) = state_rx.recv() else {
+            return;
+        };
+
         let mut seq: u32 = 0;
         while !capture_stop.load(Ordering::Relaxed) {
             let clients = capture_state.active_clients.load(Ordering::Relaxed);
@@ -217,6 +213,38 @@ pub fn start_server(
             }
         }
     });
+
+    let (monitors, active_monitor) = init_rx
+        .recv()
+        .map_err(|_| "Échec d'initialisation du thread de capture".to_string())??;
+
+    let mut cfg = initial_config;
+    cfg.fps = cfg.fps.clamp(1, 60);
+    cfg.quality = cfg.quality.clamp(20, 98);
+    cfg.scale = cfg.scale.clamp(0.25, 1.0);
+    cfg.monitor = active_monitor;
+
+    let (frame_tx, _) = broadcast::channel::<Arc<Vec<u8>>>(2);
+    let stop_flag = Arc::new(AtomicBool::new(false));
+
+    let state = Arc::new(SharedServerState {
+        frame_tx,
+        config: Mutex::new(cfg),
+        monitors: Mutex::new(monitors),
+        active_clients: AtomicUsize::new(0),
+        running: AtomicBool::new(true),
+        logs: Mutex::new(Vec::new()),
+    });
+
+    let ip = detect_local_ip();
+    state.push_log(format!(
+        "Serveur démarré sur {ip}:{port}{}",
+        if test_pattern { " (mire de test)" } else { "" }
+    ));
+
+    state_tx
+        .send((Arc::clone(&state), Arc::clone(&stop_flag)))
+        .map_err(|_| "Le thread de capture s'est arrêté de manière inattendue".to_string())?;
 
     // Tokio HTTP + WebSocket server thread
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
