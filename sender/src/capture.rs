@@ -246,10 +246,34 @@ impl Capturer {
                     .capture_image()
                     .map_err(|e| format!("Échec capture écran : {e}"))?;
                 let (width, height) = img.dimensions();
+                let mut rgba = img.into_raw();
+
+                if let Some((cx, cy)) = get_cursor_screen_pos() {
+                    if let (Ok(mx), Ok(my), Ok(mw), Ok(mh)) = (
+                        monitor.x(),
+                        monitor.y(),
+                        monitor.width(),
+                        monitor.height(),
+                    ) {
+                        let scale_x = if mw > 0 { width as f32 / mw as f32 } else { 1.0 };
+                        let scale_y = if mh > 0 { height as f32 / mh as f32 } else { 1.0 };
+                        let rel_x = ((cx - mx) as f32 * scale_x).round() as i32;
+                        let rel_y = ((cy - my) as f32 * scale_y).round() as i32;
+                        if rel_x >= 0
+                            && rel_y >= 0
+                            && rel_x < width as i32
+                            && rel_y < height as i32
+                        {
+                            let cursor_scale = monitor.scale_factor().unwrap_or(1.0).max(scale_x);
+                            draw_cursor_overlay(&mut rgba, width, height, rel_x, rel_y, cursor_scale);
+                        }
+                    }
+                }
+
                 Ok(CapturedFrame {
                     width,
                     height,
-                    rgba: img.into_raw(),
+                    rgba,
                 })
             }
             #[cfg(all(target_os = "linux", not(feature = "native-capture")))]
@@ -286,6 +310,27 @@ impl Capturer {
                     dst[1] = src[1]; // G
                     dst[2] = src[0]; // B
                     dst[3] = 255;    // A
+                }
+
+                if let Ok(cookie) = conn.query_pointer(*root) {
+                    if let Ok(ptr) = cookie.reply() {
+                        let rel_x = ptr.root_x as i32 - m.x as i32;
+                        let rel_y = ptr.root_y as i32 - m.y as i32;
+                        if rel_x >= 0
+                            && rel_y >= 0
+                            && rel_x < m.width as i32
+                            && rel_y < m.height as i32
+                        {
+                            draw_cursor_overlay(
+                                &mut rgba,
+                                m.width as u32,
+                                m.height as u32,
+                                rel_x,
+                                rel_y,
+                                1.0,
+                            );
+                        }
+                    }
                 }
 
                 Ok(CapturedFrame {
@@ -344,6 +389,195 @@ impl Capturer {
                     height: h,
                     rgba,
                 })
+            }
+        }
+    }
+}
+
+/// Returns the current global cursor position in screen coordinates if the cursor is visible.
+#[cfg(target_os = "windows")]
+fn get_cursor_screen_pos() -> Option<(i32, i32)> {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    struct CursorInfo {
+        cb_size: u32,
+        flags: u32,
+        h_cursor: *mut std::ffi::c_void,
+        pt_screen_pos: Point,
+    }
+
+    const CURSOR_SHOWING: u32 = 0x0000_0001;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorInfo(pci: *mut CursorInfo) -> i32;
+    }
+
+    let mut info = CursorInfo {
+        cb_size: std::mem::size_of::<CursorInfo>() as u32,
+        flags: 0,
+        h_cursor: std::ptr::null_mut(),
+        pt_screen_pos: Point { x: 0, y: 0 },
+    };
+
+    let ok = unsafe { GetCursorInfo(&mut info) };
+    if ok != 0 && (info.flags & CURSOR_SHOWING) != 0 {
+        Some((info.pt_screen_pos.x, info.pt_screen_pos.y))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn get_cursor_screen_pos() -> Option<(i32, i32)> {
+    use std::cell::RefCell;
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::ConnectionExt as XprotoExt;
+
+    thread_local! {
+        static X11_CURSOR_CONN: RefCell<Option<(x11rb::rust_connection::RustConnection, u32)>> =
+            RefCell::new(None);
+    }
+
+    X11_CURSOR_CONN.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.is_none() {
+            if let Ok((conn, screen_num)) = x11rb::connect(None) {
+                let root = conn.setup().roots[screen_num].root;
+                *guard = Some((conn, root));
+            }
+        }
+        if let Some((conn, root)) = guard.as_ref() {
+            if let Ok(cookie) = conn.query_pointer(*root) {
+                if let Ok(reply) = cookie.reply() {
+                    return Some((reply.root_x as i32, reply.root_y as i32));
+                }
+            }
+        }
+        None
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn get_cursor_screen_pos() -> Option<(i32, i32)> {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreate(source: *const std::ffi::c_void) -> *const std::ffi::c_void;
+        fn CGEventGetLocation(event: *const std::ffi::c_void) -> CGPoint;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const std::ffi::c_void);
+    }
+
+    unsafe {
+        let event = CGEventCreate(std::ptr::null());
+        if event.is_null() {
+            return None;
+        }
+        let pt = CGEventGetLocation(event);
+        CFRelease(event);
+        Some((pt.x.round() as i32, pt.y.round() as i32))
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+fn get_cursor_screen_pos() -> Option<(i32, i32)> {
+    None
+}
+
+/// Crisp 12x19 arrow cursor mask:
+/// 'B' = black outline, 'W' = white fill, '.' = transparent
+const CURSOR_MASK: [&[u8]; 19] = [
+    b"B...........",
+    b"BB..........",
+    b"BWB.........",
+    b"BWWB........",
+    b"BWWWB.......",
+    b"BWWWWB......",
+    b"BWWWWWB.....",
+    b"BWWWWWWB....",
+    b"BWWWWWWWB...",
+    b"BWWWWWWWWB..",
+    b"BWWWWWWWWWB.",
+    b"BWWWWWWBBBBB",
+    b"BWWWBWWB....",
+    b"BWWBBWWB....",
+    b"BWB..BWWB...",
+    b"BB...BWWB...",
+    b"B.....BWWB..",
+    b"......BWWB..",
+    b".......BB...",
+];
+
+fn draw_cursor_overlay(
+    rgba: &mut [u8],
+    img_w: u32,
+    img_h: u32,
+    cursor_x: i32,
+    cursor_y: i32,
+    scale: f32,
+) {
+    let pixel_scale = if scale >= 1.75 { 2 } else { 1 };
+    let w_i32 = img_w as i32;
+    let h_i32 = img_h as i32;
+
+    // Subtle drop shadow pass (+1, +1)
+    for (row_idx, row) in CURSOR_MASK.iter().enumerate() {
+        for (col_idx, &ch) in row.iter().enumerate() {
+            if ch == b'.' {
+                continue;
+            }
+            for sy in 0..pixel_scale {
+                for sx in 0..pixel_scale {
+                    let px = cursor_x + (col_idx as i32) * pixel_scale + sx + pixel_scale;
+                    let py = cursor_y + (row_idx as i32) * pixel_scale + sy + pixel_scale;
+                    if px >= 0 && py >= 0 && px < w_i32 && py < h_i32 {
+                        let idx = ((py as usize) * (img_w as usize) + (px as usize)) * 4;
+                        if idx + 3 < rgba.len() {
+                            // Darken existing pixel by ~35% for soft shadow
+                            rgba[idx] = ((rgba[idx] as u16 * 165) / 255) as u8;
+                            rgba[idx + 1] = ((rgba[idx + 1] as u16 * 165) / 255) as u8;
+                            rgba[idx + 2] = ((rgba[idx + 2] as u16 * 165) / 255) as u8;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Crisp outline + white fill pass
+    for (row_idx, row) in CURSOR_MASK.iter().enumerate() {
+        for (col_idx, &ch) in row.iter().enumerate() {
+            let color = match ch {
+                b'B' => [12u8, 12u8, 12u8, 255u8],
+                b'W' => [255u8, 255u8, 255u8, 255u8],
+                _ => continue,
+            };
+            for sy in 0..pixel_scale {
+                for sx in 0..pixel_scale {
+                    let px = cursor_x + (col_idx as i32) * pixel_scale + sx;
+                    let py = cursor_y + (row_idx as i32) * pixel_scale + sy;
+                    if px >= 0 && py >= 0 && px < w_i32 && py < h_i32 {
+                        let idx = ((py as usize) * (img_w as usize) + (px as usize)) * 4;
+                        if idx + 3 < rgba.len() {
+                            rgba[idx..idx + 4].copy_from_slice(&color);
+                        }
+                    }
+                }
             }
         }
     }
