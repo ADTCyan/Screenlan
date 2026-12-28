@@ -11,6 +11,8 @@ ScreenLAN is a lightweight, self-contained desktop sender written in Rust that c
 - **Zero-setup web receiver built in**: Open `http://<LOCAL_IP>:9876/` from any browser on your LAN to connect immediately (no mixed-content or HTTPS issues).
 - **Low-latency LAN streaming**: WebSocket binary JPEG pipeline with automatic frame dropping to prevent lag buildup.
 - **Live mouse cursor rendering**: Captures and composites the mouse cursor onto the streamed display across Windows, Linux, and macOS.
+- **Silent background auto-updates**: Automatically checks GitHub Releases and updates in place without reinstalling.
+- **Multilingual interface**: Choose between **French, English, Spanish, and German** during installation or anytime in settings.
 - **Native desktop GUI + headless CLI**: Modern dark `egui`/`eframe` interface with a `--headless` terminal mode.
 - **Live runtime controls** (from both the desktop app and the browser): monitor selection, target FPS (`15` / `30` / `60`), JPEG quality (`30%` – `95%`), and resolution scale (`50%` / `75%` / `100%`).
 - **Fullscreen HUD**: Auto-hiding overlay showing FPS, RTT latency, bitrate, and resolution, with Screen Wake Lock and automatic reconnection.
@@ -23,12 +25,12 @@ ScreenLAN is a lightweight, self-contained desktop sender written in Rust that c
 
 Download the latest installer for your operating system from the [GitHub Releases](https://github.com/ADTCyan/Screenlan/releases) page:
 
-- **Windows (x64)**: Run `screenlan-sender_0.2.0_x64-setup.exe`.
+- **Windows (x64)**: Run `screenlan-sender_0.3.0_x64-setup.exe`.
 - **Linux (Debian / Ubuntu amd64)**:
   ```bash
-  sudo apt install ./screenlan-sender_0.2.0_amd64.deb
+  sudo apt install ./screenlan-sender_0.3.0_amd64.deb
   ```
-- **macOS (Apple Silicon / arm64)**: Open `ScreenLAN_0.2.0_aarch64.dmg` and drag **ScreenLAN** to Applications. On first launch, grant **Screen Recording** permission in *System Settings → Privacy & Security*.
+- **macOS (Apple Silicon / arm64)**: Open `ScreenLAN_0.3.0_aarch64.dmg` and drag **ScreenLAN** to Applications. On first launch, grant **Screen Recording** permission in *System Settings → Privacy & Security*.
 
 ---
 
