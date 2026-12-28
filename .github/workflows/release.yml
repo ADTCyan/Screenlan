@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       attach_tag:
-        description: "Optional existing release tag to attach artifacts to (e.g. v0.4.0)"
+        description: "Optional existing release tag to attach artifacts to (e.g. v0.5.0)"
         required: false
         default: ""
       macos_only:
@@ -46,18 +46,13 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Add Apple Silicon target on macOS
-        if: runner.os == 'macOS'
-        run: rustup target add aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sender
 
       - name: Build release binary
         working-directory: sender
         run: cargo build --release
-
-      - name: Build Apple Silicon (aarch64) release binary on macOS
-        if: runner.os == 'macOS'
-        working-directory: sender
-        run: cargo build --release --target aarch64-apple-darwin
 
       - name: Sign Windows executable (Authenticode)
         if: runner.os == 'Windows'
@@ -76,8 +71,10 @@ jobs:
           if (-not $signtool) { throw "signtool.exe not found" }
           & $signtool.FullName sign /fd SHA256 /f $certPath /p $env:WINDOWS_CERT_PASSWORD /tr http://timestamp.digicert.com /td SHA256 "sender\target\release\screenlan-sender.exe"
 
-      - name: Install cargo-packager
-        run: cargo install cargo-packager --locked
+      - name: Install cargo-packager (prebuilt)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager
 
       - name: Package installer
         working-directory: sender
@@ -87,21 +84,12 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          find sender/target/release -maxdepth 1 \( -name '*.deb' -o \( -name '*.exe' ! -name 'screenlan-sender.exe' \) -o -name '*.dmg' \) -exec cp -v {} dist/ \;
+          find sender/target/release -maxdepth 1 \( -name '*.deb' -o \( -name '*.exe' ! -name 'screenlan-sender.exe' \) \) -exec cp -v {} dist/ \;
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp -v sender/target/release/screenlan-sender.exe "dist/${{ matrix.update_bin }}"
           else
             cp -v sender/target/release/screenlan-sender "dist/${{ matrix.update_bin }}"
           fi
-
-      - name: Package Apple Silicon (aarch64) DMG on macOS
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          cp -v sender/target/aarch64-apple-darwin/release/screenlan-sender sender/target/release/screenlan-sender
-          (cd sender && cargo packager --release --formats dmg --target aarch64-apple-darwin)
-          find sender/target/release -maxdepth 1 -name '*aarch64*.dmg' -exec cp -v {} dist/ \;
-          cp -v sender/target/aarch64-apple-darwin/release/screenlan-sender dist/screenlan-sender-macos-aarch64
           ls -la dist/
 
       - name: Sign Windows NSIS installer (Authenticode)
@@ -128,35 +116,54 @@ jobs:
           path: dist/*
 
   build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-apple-darwin
+            update_bin: screenlan-sender-macos-x64
+          - arch: aarch64
+            target: aarch64-apple-darwin
+            update_bin: screenlan-sender-macos-aarch64
+
     runs-on: macos-15-intel
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@stable
-      - name: Add Apple Silicon target
-        run: rustup target add aarch64-apple-darwin
-      - name: Build Intel (x64) and Apple Silicon (aarch64) release binaries
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sender
+          key: macos-${{ matrix.arch }}
+
+      - name: Build macOS (${{ matrix.arch }}) release binary
         working-directory: sender
-        run: |
-          cargo build --release
-          cargo build --release --target aarch64-apple-darwin
-      - name: Install cargo-packager
-        run: cargo install cargo-packager --locked
-      - name: Package Intel (x64) and Apple Silicon (aarch64) DMGs
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Install cargo-packager (prebuilt)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager
+
+      - name: Package macOS (${{ matrix.arch }}) DMG
         shell: bash
         run: |
-          mkdir -p dist
-          (cd sender && cargo packager --release --formats dmg)
+          mkdir -p sender/target/release dist
+          cp -v "sender/target/${{ matrix.target }}/release/screenlan-sender" sender/target/release/screenlan-sender
+          (cd sender && cargo packager --release --formats dmg --target ${{ matrix.target }})
           find sender/target/release -maxdepth 1 -name '*.dmg' -exec cp -v {} dist/ \;
-          cp -v sender/target/release/screenlan-sender dist/screenlan-sender-macos-x64
-          cp -v sender/target/aarch64-apple-darwin/release/screenlan-sender sender/target/release/screenlan-sender
-          (cd sender && cargo packager --release --formats dmg --target aarch64-apple-darwin)
-          find sender/target/release -maxdepth 1 -name '*aarch64*.dmg' -exec cp -v {} dist/ \;
-          cp -v sender/target/aarch64-apple-darwin/release/screenlan-sender dist/screenlan-sender-macos-aarch64
+          cp -v "sender/target/${{ matrix.target }}/release/screenlan-sender" "dist/${{ matrix.update_bin }}"
           ls -la dist/
-      - name: Upload macOS installers
+
+      - name: Upload macOS (${{ matrix.arch }}) installer
         uses: actions/upload-artifact@v4
         with:
-          name: screenlan-macOS
+          name: screenlan-macOS-${{ matrix.arch }}
           path: dist/*
 
   publish-release:
