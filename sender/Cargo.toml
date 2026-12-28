@@ -2,7 +2,8 @@
 name = "screenlan-sender"
 version = "0.2.0"
 edition = "2021"
-description = "ScreenLAN — Diffusez votre écran en LAN vers un autre PC via navigateur"
+authors = ["ADT"]
+description = "ScreenLAN — Turn any computer into a secondary display over your local network (LAN)"
 
 [features]
 default = ["native-capture"]
@@ -19,10 +20,14 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
 xcap = { version = "0.11", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", features = ["randr"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = 3

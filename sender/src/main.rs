@@ -3,7 +3,9 @@
 mod capture;
 mod encoder;
 mod gui;
+mod i18n;
 mod server;
+mod updater;
 mod virtual_display;
 
 use clap::Parser;
@@ -50,6 +52,7 @@ struct Args {
 }
 
 fn main() {
+    updater::cleanup_old_binary();
     let args = Args::parse();
 
     if args.list_monitors {
@@ -89,8 +92,8 @@ fn main() {
         println!("\n╔══════════════════════════════════════════════════════╗");
         println!("║           ScreenLAN — Émetteur (Headless)            ║");
         println!("╚══════════════════════════════════════════════════════╝");
-        println!("  🌐 IP locale à saisir : {ip}:{}", args.port);
-        println!("  🔗 Lien direct        : http://screenlan.adt-app.fr/?host={ip}&port={}", args.port);
+        println!("  🌐 Local IP address  : {ip}:{}", args.port);
+        println!("  🔗 Direct LAN link   : http://{ip}:{}/", args.port);
         println!("  ⚙️  Paramètres         : {} FPS | Qualité {}% | Échelle {:.0}%", config.fps, config.quality, config.scale * 100.0);
         println!("\n  Appuyez sur Ctrl+C pour arrêter.\n");
 

@@ -3,9 +3,10 @@ product_name = "ScreenLAN"
 identifier = "fr.adt-app.screenlan"
 out_dir = "target/release"
 version = "0.2.0"
-authors = ["ScreenLAN"]
-description = "Transformez un autre PC en écran supplémentaire via LAN"
-homepage = "http://screenlan.adt-app.fr/"
+publisher = "ADT"
+authors = ["ADT"]
+description = "Turn any computer into a secondary display over your local network (LAN)"
+homepage = "https://github.com/ADTCyan/Screenlan"
 icons = ["assets/icon.png"]
 
 [[binaries]]
@@ -19,5 +20,6 @@ priority = "optional"
 
 [nsis]
 installer_mode = "currentUser"
-languages = ["French", "English"]
-display_language_selector = false
+languages = ["French", "English", "Spanish", "German"]
+display_language_selector = true
+installer_hooks = "../packaging/nsis-hooks.nsh"

@@ -33,10 +33,10 @@ Version: ${VERSION}
 Section: utils
 Priority: optional
 Architecture: ${ARCH}
-Maintainer: ScreenLAN <contact@adt-app.fr>
-Description: ScreenLAN — Écran supplémentaire en réseau local (LAN)
- Application graphique Rust permettant de diffuser votre écran sur votre
- réseau local vers le récepteur web http://screenlan.adt-app.fr/.
+Maintainer: ADT <contact@adt-app.fr>
+Description: ScreenLAN — Secondary display over local network (LAN)
+ Rust desktop application that streams your screen over your local network
+ directly to any web browser on http://<LOCAL_IP>:9876/.
 EOF
 
 mkdir -p "$OUT_DIR"

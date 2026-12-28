@@ -1,18 +1,21 @@
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::capture::MonitorInfo;
+use crate::i18n::{Lang, Strings};
 use crate::server::{detect_local_ip, probe_monitors, start_server, RunningServer, StreamConfig};
+use crate::updater::{restart_into_new_version, start_background_updater, UpdateStatus};
 use crate::virtual_display::{
     create_virtual_display, detect_status, remove_virtual_display, VirtualDisplayPosition,
     VirtualDisplayStatus,
 };
 
-const RECEIVER_BASE_URL: &str = "http://screenlan.adt-app.fr/";
-
 pub struct ScreenLanApp {
+    lang: Lang,
+    update_status: Arc<Mutex<UpdateStatus>>,
     local_ip: String,
     port_text: String,
     config: StreamConfig,
@@ -37,6 +40,10 @@ const VDISP_PRESETS: &[(u32, u32, &str)] = &[
 
 impl ScreenLanApp {
     pub fn new(initial_port: u16, initial_config: StreamConfig, test_pattern: bool) -> Self {
+        let lang = Lang::load();
+        let update_status = Arc::new(Mutex::new(UpdateStatus::Idle));
+        start_background_updater(Arc::clone(&update_status));
+
         let local_ip = detect_local_ip();
         let (monitors, status_error) = match probe_monitors(test_pattern) {
             Ok(list) => (list, None),
@@ -44,6 +51,8 @@ impl ScreenLanApp {
         };
 
         Self {
+            lang,
+            update_status,
             local_ip,
             port_text: initial_port.to_string(),
             config: initial_config,
@@ -52,7 +61,7 @@ impl ScreenLanApp {
             server: None,
             status_error,
             copied_feedback: None,
-            logs_cache: vec!["Prêt. Cliquez sur « Démarrer la diffusion ».".to_string()],
+            logs_cache: vec![lang.strings().ready_log.to_string()],
             vdisp_status: detect_status(),
             vdisp_res_index: 2, // 1920x1080 default
             vdisp_pos: VirtualDisplayPosition::RightOfPrimary,
@@ -77,17 +86,17 @@ impl ScreenLanApp {
     }
 
     fn toggle_streaming(&mut self) {
+        let t = self.lang.strings();
         if let Some(srv) = self.server.take() {
             srv.stop();
-            self.logs_cache.push("Diffusion arrêtée.".to_string());
+            self.logs_cache.push(t.stopped_log.to_string());
             return;
         }
 
         let port: u16 = match self.port_text.trim().parse() {
             Ok(p) if p > 0 => p,
             _ => {
-                self.status_error =
-                    Some("Port invalide (entrez un nombre entre 1 et 65535).".to_string());
+                self.status_error = Some(t.invalid_port_err.to_string());
                 return;
             }
         };
@@ -117,7 +126,7 @@ impl ScreenLanApp {
 
 /// Custom frameless dark title bar with crisp vector minimize/close icons
 /// (avoids Wayland CSD missing-glyph square icons).
-fn draw_title_bar(ctx: &egui::Context, is_running: bool, clients_count: usize) {
+fn draw_title_bar(ctx: &egui::Context, t: &Strings, is_running: bool, clients_count: usize) {
     egui::TopBottomPanel::top("custom_title_bar")
         .exact_height(40.0)
         .frame(
@@ -166,7 +175,7 @@ fn draw_title_bar(ctx: &egui::Context, is_running: bool, clients_count: usize) {
 
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("ScreenLAN — Émetteur")
+                    RichText::new(t.app_title)
                         .size(13.5)
                         .strong()
                         .color(Color32::from_rgb(241, 245, 249)),
@@ -179,14 +188,14 @@ fn draw_title_bar(ctx: &egui::Context, is_running: bool, clients_count: usize) {
                         Color32::from_rgb(34, 197, 94),
                         Color32::from_rgba_unmultiplied(34, 197, 94, 34),
                         Color32::from_rgb(74, 222, 128),
-                        format!("EN DIFFUSION ({clients_count})"),
+                        format!("{} ({clients_count})", t.status_streaming),
                     )
                 } else {
                     (
                         Color32::from_rgb(148, 163, 184),
                         Color32::from_rgba_unmultiplied(148, 163, 184, 24),
                         Color32::from_rgb(148, 163, 184),
-                        "ARRÊTÉ".to_string(),
+                        t.status_stopped.to_string(),
                     )
                 };
 
@@ -228,7 +237,7 @@ fn draw_title_bar(ctx: &egui::Context, is_running: bool, clients_count: usize) {
                         .line_segment([Pos2::new(c.x - r, c.y - r), Pos2::new(c.x + r, c.y + r)], stroke);
                     ui.painter()
                         .line_segment([Pos2::new(c.x + r, c.y - r), Pos2::new(c.x - r, c.y + r)], stroke);
-                    if close_resp.on_hover_text("Fermer").clicked() {
+                    if close_resp.on_hover_text(t.close_tooltip).clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
 
@@ -249,7 +258,7 @@ fn draw_title_bar(ctx: &egui::Context, is_running: bool, clients_count: usize) {
                         [Pos2::new(mc.x - 5.0, mc.y + 1.0), Pos2::new(mc.x + 5.0, mc.y + 1.0)],
                         Stroke::new(1.8_f32, Color32::from_rgb(203, 213, 225)),
                     );
-                    if min_resp.on_hover_text("Réduire").clicked() {
+                    if min_resp.on_hover_text(t.minimize_tooltip).clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
                 });
@@ -301,7 +310,14 @@ impl eframe::App for ScreenLanApp {
             }
         }
 
-        draw_title_bar(ctx, is_running, clients_count);
+        let t = self.lang.strings();
+        let update_state = self
+            .update_status
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or(UpdateStatus::Idle);
+
+        draw_title_bar(ctx, t, is_running, clients_count);
 
         let card_frame = egui::Frame::new()
             .fill(Color32::from_rgb(19, 26, 42))
@@ -320,11 +336,73 @@ impl eframe::App for ScreenLanApp {
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    // --- Silent Auto-Update Banner ---
+                    match &update_state {
+                        UpdateStatus::Downloading(ver) => {
+                            egui::Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied(56, 189, 248, 28))
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    Color32::from_rgba_unmultiplied(56, 189, 248, 90),
+                                ))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(egui::Margin::same(10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(
+                                        RichText::new(format!("{} ({ver})", t.update_downloading))
+                                            .size(12.0)
+                                            .color(Color32::from_rgb(125, 211, 252)),
+                                    );
+                                });
+                            ui.add_space(10.0);
+                        }
+                        UpdateStatus::ReadyToRestart(ver) => {
+                            egui::Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied(34, 197, 94, 30))
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    Color32::from_rgba_unmultiplied(34, 197, 94, 110),
+                                ))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(egui::Margin::same(10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} {ver}",
+                                                t.update_ready_prefix
+                                            ))
+                                            .size(12.5)
+                                            .strong()
+                                            .color(Color32::from_rgb(74, 222, 128)),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui.button(t.restart_now).clicked() {
+                                                    if let Some(srv) = self.server.take() {
+                                                        srv.stop();
+                                                    }
+                                                    if let Err(err) = restart_into_new_version() {
+                                                        self.status_error = Some(err);
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                            ui.add_space(10.0);
+                        }
+                        UpdateStatus::Idle => {}
+                    }
+
                     // --- Connection info card ---
                     card_frame.show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
-                            RichText::new("ADRESSE DE CONNEXION (PC RÉCEPTEUR)")
+                            RichText::new(t.connection_card_title)
                                 .size(11.0)
                                 .strong()
                                 .color(Color32::from_rgb(148, 163, 184)),
@@ -333,10 +411,6 @@ impl eframe::App for ScreenLanApp {
 
                         let endpoint = format!("{}:{}", self.local_ip, active_port);
                         let direct_url = format!("http://{}:{}/", self.local_ip, active_port);
-                        let receiver_url = format!(
-                            "{}?host={}&port={}",
-                            RECEIVER_BASE_URL, self.local_ip, active_port
-                        );
 
                         ui.horizontal(|ui| {
                             ui.label(
@@ -348,17 +422,17 @@ impl eframe::App for ScreenLanApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui.button("Copier le lien").clicked() {
+                                    if ui.button(t.copy_link).clicked() {
                                         ctx.copy_text(direct_url.clone());
                                         self.copied_feedback = Some((
-                                            "Lien local copié !".to_string(),
+                                            t.link_copied.to_string(),
                                             std::time::Instant::now(),
                                         ));
                                     }
-                                    if ui.button("Copier l'IP").clicked() {
+                                    if ui.button(t.copy_ip).clicked() {
                                         ctx.copy_text(self.local_ip.clone());
                                         self.copied_feedback = Some((
-                                            "IP copiée !".to_string(),
+                                            t.ip_copied.to_string(),
                                             std::time::Instant::now(),
                                         ));
                                     }
@@ -369,7 +443,7 @@ impl eframe::App for ScreenLanApp {
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                RichText::new("Lien direct LAN (recommandé) :")
+                                RichText::new(t.direct_lan_label)
                                     .size(12.0)
                                     .color(Color32::from_rgb(148, 163, 184)),
                             );
@@ -378,19 +452,6 @@ impl eframe::App for ScreenLanApp {
                                     .size(12.0)
                                     .color(Color32::from_rgb(74, 222, 128)),
                                 &direct_url,
-                            );
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new("Ou via le site web :")
-                                    .size(11.5)
-                                    .color(Color32::from_rgb(148, 163, 184)),
-                            );
-                            ui.hyperlink_to(
-                                RichText::new(&receiver_url)
-                                    .size(11.5)
-                                    .color(Color32::from_rgb(125, 211, 252)),
-                                &receiver_url,
                             );
                         });
 
@@ -416,14 +477,14 @@ impl eframe::App for ScreenLanApp {
                             Color32::from_rgb(220, 38, 38),
                             Color32::from_rgb(239, 68, 68),
                             Color32::WHITE,
-                            "Arrêter la diffusion",
+                            t.stop_broadcast,
                         )
                     } else {
                         (
                             Color32::from_rgb(56, 189, 248),
                             Color32::from_rgb(14, 165, 233),
                             Color32::from_rgb(8, 47, 73),
-                            "Démarrer la diffusion",
+                            t.start_broadcast,
                         )
                     };
                     let fill = if btn_resp.hovered() { hover_bg } else { base_bg };
@@ -470,7 +531,7 @@ impl eframe::App for ScreenLanApp {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("PARAMÈTRES DE CAPTURE")
+                                RichText::new(t.settings_card_title)
                                     .size(11.0)
                                     .strong()
                                     .color(Color32::from_rgb(148, 163, 184)),
@@ -479,7 +540,7 @@ impl eframe::App for ScreenLanApp {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if ui
-                                        .add_enabled(!is_running, egui::Button::new("Actualiser"))
+                                        .add_enabled(!is_running, egui::Button::new(t.refresh_btn))
                                         .clicked()
                                     {
                                         self.refresh_monitors();
@@ -495,12 +556,12 @@ impl eframe::App for ScreenLanApp {
                             .num_columns(2)
                             .spacing([14.0, 10.0])
                             .show(ui, |ui| {
-                                ui.label("Écran à diffuser");
+                                ui.label(t.monitor_label);
                                 let current_label = self
                                     .monitors
                                     .get(self.config.monitor)
                                     .map(|m| format!("{} ({}x{})", m.name, m.width, m.height))
-                                    .unwrap_or_else(|| "Aucun écran détecté".to_string());
+                                    .unwrap_or_else(|| t.no_monitor.to_string());
 
                                 egui::ComboBox::from_id_salt("monitor_combo")
                                     .selected_text(current_label)
@@ -523,7 +584,7 @@ impl eframe::App for ScreenLanApp {
                                     });
                                 ui.end_row();
 
-                                ui.label("Port TCP");
+                                ui.label(t.tcp_port_label);
                                 ui.add_enabled(
                                     !is_running,
                                     egui::TextEdit::singleline(&mut self.port_text)
@@ -531,7 +592,7 @@ impl eframe::App for ScreenLanApp {
                                 );
                                 ui.end_row();
 
-                                ui.label("Images / seconde");
+                                ui.label(t.fps_label);
                                 ui.horizontal(|ui| {
                                     for fps in [15u32, 30, 60] {
                                         if ui
@@ -548,7 +609,7 @@ impl eframe::App for ScreenLanApp {
                                 });
                                 ui.end_row();
 
-                                ui.label("Qualité JPEG");
+                                ui.label(t.jpeg_quality_label);
                                 if ui
                                     .add(
                                         egui::Slider::new(&mut self.config.quality, 30..=95)
@@ -560,7 +621,7 @@ impl eframe::App for ScreenLanApp {
                                 }
                                 ui.end_row();
 
-                                ui.label("Échelle");
+                                ui.label(t.scale_label);
                                 ui.horizontal(|ui| {
                                     for (val, txt) in
                                         [(0.5f32, "50%"), (0.75, "75%"), (1.0, "100%")]
@@ -574,19 +635,32 @@ impl eframe::App for ScreenLanApp {
                                 });
                                 ui.end_row();
 
-                                ui.label("Mode test");
+                                ui.label(t.test_mode_label);
                                 if ui
                                     .add_enabled(
                                         !is_running,
                                         egui::Checkbox::new(
                                             &mut self.test_pattern,
-                                            "Diffuser la mire animée (test réseau)",
+                                            t.test_mode_checkbox,
                                         ),
                                     )
                                     .changed()
                                 {
                                     self.refresh_monitors();
                                 }
+                                ui.end_row();
+
+                                ui.label(t.language_label);
+                                ui.horizontal(|ui| {
+                                    for lang in Lang::ALL {
+                                        if ui
+                                            .selectable_value(&mut self.lang, lang, lang.label())
+                                            .changed()
+                                        {
+                                            lang.save();
+                                        }
+                                    }
+                                });
                                 ui.end_row();
                             });
 
@@ -602,7 +676,7 @@ impl eframe::App for ScreenLanApp {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("ÉCRAN VIRTUEL SECONDAIRE")
+                                RichText::new(t.vdisp_card_title)
                                     .size(11.0)
                                     .strong()
                                     .color(Color32::from_rgb(148, 163, 184)),
@@ -611,9 +685,9 @@ impl eframe::App for ScreenLanApp {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let badge_txt = if self.vdisp_status.active {
-                                        "Actif"
+                                        t.active_badge
                                     } else {
-                                        "Inactif"
+                                        t.inactive_badge
                                     };
                                     let badge_col = if self.vdisp_status.active {
                                         Color32::from_rgb(74, 222, 128)
@@ -640,16 +714,16 @@ impl eframe::App for ScreenLanApp {
                             ui.selectable_value(
                                 &mut self.vdisp_pos,
                                 VirtualDisplayPosition::RightOfPrimary,
-                                "À droite",
+                                t.pos_right,
                             );
                             ui.selectable_value(
                                 &mut self.vdisp_pos,
                                 VirtualDisplayPosition::LeftOfPrimary,
-                                "À gauche",
+                                t.pos_left,
                             );
 
                             if self.vdisp_status.active {
-                                if ui.button("Supprimer l'écran virtuel").clicked() {
+                                if ui.button(t.remove_vdisp).clicked() {
                                     let name = self
                                         .vdisp_status
                                         .output_name
@@ -664,7 +738,7 @@ impl eframe::App for ScreenLanApp {
                                         Err(err) => self.vdisp_feedback = Some(err),
                                     }
                                 }
-                            } else if ui.button("Créer un écran virtuel").clicked() {
+                            } else if ui.button(t.create_vdisp).clicked() {
                                 let (w, h, _) = VDISP_PRESETS[self.vdisp_res_index];
                                 match create_virtual_display(w, h, self.vdisp_pos) {
                                     Ok(msg) => {
@@ -689,7 +763,7 @@ impl eframe::App for ScreenLanApp {
                         );
                         if let Some(url) = self.vdisp_status.driver_url {
                             ui.hyperlink_to(
-                                RichText::new("Télécharger / configurer le pilote d'écran virtuel")
+                                RichText::new(t.download_vdisp_driver)
                                     .size(11.5)
                                     .color(Color32::from_rgb(56, 189, 248)),
                                 url,
@@ -711,7 +785,7 @@ impl eframe::App for ScreenLanApp {
                     card_frame.show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
-                            RichText::new("JOURNAL D'ACTIVITÉ")
+                            RichText::new(t.activity_log_title)
                                 .size(11.0)
                                 .strong()
                                 .color(Color32::from_rgb(148, 163, 184)),
