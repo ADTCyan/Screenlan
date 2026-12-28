@@ -130,7 +130,24 @@ fn draw_title_bar(ctx: &egui::Context, is_running: bool, clients_count: usize) {
                 .inner_margin(egui::Margin::symmetric(12, 0)),
         )
         .show(ctx, |ui| {
+            // Prevent title bar text from capturing pointer drags
+            ui.style_mut().interaction.selectable_labels = false;
+
             let full_rect = ui.max_rect();
+            // Entire title bar except the Minimize/Close buttons on the right is draggable
+            let buttons_width = 72.0;
+            let drag_rect = Rect::from_min_max(
+                full_rect.min,
+                Pos2::new((full_rect.right() - buttons_width).max(full_rect.left()), full_rect.bottom()),
+            );
+            let drag_resp = ui.interact(
+                drag_rect,
+                ui.id().with("title_bar_drag"),
+                Sense::click_and_drag(),
+            );
+            if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
 
             ui.horizontal_centered(|ui| {
                 // Small brand badge
@@ -235,17 +252,6 @@ fn draw_title_bar(ctx: &egui::Context, is_running: bool, clients_count: usize) {
                     if min_resp.on_hover_text("Réduire").clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
-
-                    // Draggable empty space in the middle of the title bar
-                    let drag_width = (ui.available_width()).max(0.0);
-                    let drag_rect = Rect::from_min_size(
-                        Pos2::new(ui.cursor().left(), full_rect.top()),
-                        Vec2::new(drag_width, full_rect.height()),
-                    );
-                    let drag_resp = ui.interact(drag_rect, ui.id().with("title_drag"), Sense::drag());
-                    if drag_resp.drag_started_by(egui::PointerButton::Primary) {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                    }
                 });
             });
         });
@@ -326,6 +332,7 @@ impl eframe::App for ScreenLanApp {
                         ui.add_space(8.0);
 
                         let endpoint = format!("{}:{}", self.local_ip, active_port);
+                        let direct_url = format!("http://{}:{}/", self.local_ip, active_port);
                         let receiver_url = format!(
                             "{}?host={}&port={}",
                             RECEIVER_BASE_URL, self.local_ip, active_port
@@ -342,9 +349,9 @@ impl eframe::App for ScreenLanApp {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if ui.button("Copier le lien").clicked() {
-                                        ctx.copy_text(receiver_url.clone());
+                                        ctx.copy_text(direct_url.clone());
                                         self.copied_feedback = Some((
-                                            "Lien copié !".to_string(),
+                                            "Lien local copié !".to_string(),
                                             std::time::Instant::now(),
                                         ));
                                     }
@@ -362,13 +369,26 @@ impl eframe::App for ScreenLanApp {
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                RichText::new("Page réceptrice :")
+                                RichText::new("Lien direct LAN (recommandé) :")
                                     .size(12.0)
                                     .color(Color32::from_rgb(148, 163, 184)),
                             );
                             ui.hyperlink_to(
-                                RichText::new(&receiver_url)
+                                RichText::new(&direct_url)
                                     .size(12.0)
+                                    .color(Color32::from_rgb(74, 222, 128)),
+                                &direct_url,
+                            );
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("Ou via le site web :")
+                                    .size(11.5)
+                                    .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                            ui.hyperlink_to(
+                                RichText::new(&receiver_url)
+                                    .size(11.5)
                                     .color(Color32::from_rgb(125, 211, 252)),
                                 &receiver_url,
                             );

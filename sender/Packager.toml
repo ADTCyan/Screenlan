@@ -1,4 +1,5 @@
-name = "ScreenLAN"
+name = "screenlan"
+product_name = "ScreenLAN"
 identifier = "fr.adt-app.screenlan"
 out_dir = "target/release"
 version = "0.2.0"
@@ -19,3 +20,4 @@ priority = "optional"
 [nsis]
 installer_mode = "currentUser"
 languages = ["French", "English"]
+display_language_selector = false

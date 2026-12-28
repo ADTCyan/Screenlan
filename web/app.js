@@ -38,6 +38,8 @@
   let currentHost = "";
   let currentPort = 9876;
   let intentionalClose = false;
+  let hasConnectedOnce = false;
+  let failedAttempts = 0;
   let reconnectTimer = null;
   let pingInterval = null;
   let statsInterval = null;
@@ -100,11 +102,22 @@
     }
   }
 
-  // Pre-fill last used host or URL params (?host=192.168.1.42&port=9876)
+  // Pre-fill last used host, URL params (?host=192.168.1.42&port=9876),
+  // or auto-connect when served directly by screenlan-sender (http://<LAN-IP>:<port>/)
   const urlParams = new URLSearchParams(window.location.search);
+  const isLocalSenderHost =
+    window.location.hostname &&
+    window.location.hostname !== "screenlan.adt-app.fr" &&
+    window.location.port &&
+    window.location.port !== "80" &&
+    window.location.port !== "443";
+
   if (urlParams.get("host")) {
     hostInput.value = urlParams.get("host");
     if (urlParams.get("port")) portInput.value = urlParams.get("port");
+  } else if (isLocalSenderHost) {
+    hostInput.value = window.location.hostname;
+    portInput.value = window.location.port;
   } else {
     const recents = loadRecents();
     if (recents.length) {
@@ -114,6 +127,10 @@
     }
   }
   renderRecents();
+
+  if (isLocalSenderHost) {
+    startConnection(window.location.hostname, Number(window.location.port));
+  }
 
   // --- Form submission ---
   connectForm.addEventListener("submit", (e) => {
@@ -151,11 +168,15 @@
   }
 
   // --- WebSocket Connection ---
-  function startConnection(host, port) {
+  function startConnection(host, port, isRetry = false) {
     clearConnectError();
     currentHost = host;
     currentPort = port;
     intentionalClose = false;
+    if (!isRetry) {
+      hasConnectedOnce = false;
+      failedAttempts = 0;
+    }
 
     const wsUrl = `ws://${host}:${port}/ws`;
     endpointLabel.textContent = `${host}:${port}`;
@@ -164,7 +185,7 @@
       ws = new WebSocket(wsUrl);
     } catch (err) {
       showConnectError(
-        `Impossible d'ouvrir la connexion WebSocket (${err.message}). Si la page est en HTTPS, ouvrez-la en HTTP.`
+        `Impossible d'ouvrir la connexion WebSocket (${err.message}). Si la page est en HTTPS, ouvrez directement http://${host}:${port}/.`
       );
       return;
     }
@@ -177,6 +198,8 @@
     statusDot.classList.add("reconnecting");
 
     ws.onopen = () => {
+      hasConnectedOnce = true;
+      failedAttempts = 0;
       saveRecent(host, port);
       hideOverlay();
       statusDot.classList.remove("reconnecting");
@@ -213,9 +236,7 @@
     };
 
     ws.onerror = () => {
-      if (viewerView.classList.contains("hidden")) {
-        showConnectError(`Impossible de joindre ${host}:${port}. Vérifiez que screenlan-sender tourne et que le pare-feu autorise le port ${port}.`);
-      }
+      // Handled cleanly in onclose so we can distinguish initial failure vs mid-stream disconnect
     };
 
     ws.onclose = () => {
@@ -224,12 +245,28 @@
       if (intentionalClose) {
         return;
       }
-      statusDot.classList.add("reconnecting");
-      showOverlay(`Connexion interrompue — reconnexion à ${host}:${port}…`);
+
+      if (!hasConnectedOnce) {
+        failedAttempts += 1;
+        if (failedAttempts >= 2) {
+          viewerView.classList.add("hidden");
+          connectView.classList.remove("hidden");
+          showConnectError(
+            `Impossible de joindre ${host}:${port}. Vérifiez que « Démarrer la diffusion » est actif sur le PC émetteur, que le pare-feu autorise le port ${port} (réseau Privé et Public), ou ouvrez directement http://${host}:${port}/.`
+          );
+          return;
+        }
+        statusDot.classList.add("reconnecting");
+        showOverlay(`Tentative de connexion à ${host}:${port}…`);
+      } else {
+        statusDot.classList.add("reconnecting");
+        showOverlay(`Connexion interrompue — reconnexion à ${host}:${port}…`);
+      }
+
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(() => {
         if (!intentionalClose) {
-          startConnection(currentHost, currentPort);
+          startConnection(currentHost, currentPort, true);
         }
       }, 2000);
     };

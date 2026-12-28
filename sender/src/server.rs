@@ -266,6 +266,8 @@ pub fn start_server(
 
             let app = Router::new()
                 .route("/", get(root_handler))
+                .route("/style.css", get(style_handler))
+                .route("/app.js", get(app_js_handler))
                 .route("/health", get(health_handler))
                 .route("/ws", get(ws_handler))
                 .layer(cors)
@@ -289,16 +291,39 @@ pub fn start_server(
     })
 }
 
+const WEB_INDEX_HTML: &str = include_str!("../../web/index.html");
+const WEB_STYLE_CSS: &str = include_str!("../../web/style.css");
+const WEB_APP_JS: &str = include_str!("../../web/app.js");
+
 async fn root_handler() -> impl IntoResponse {
     let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
     headers.insert(
         header::HeaderName::from_static("access-control-allow-private-network"),
         HeaderValue::from_static("true"),
     );
-    (
-        headers,
-        "ScreenLAN Sender actif. Connectez-vous via http://screenlan.adt-app.fr/ (WebSocket : /ws).",
-    )
+    (headers, WEB_INDEX_HTML)
+}
+
+async fn style_handler() -> impl IntoResponse {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/css; charset=utf-8"),
+    );
+    (headers, WEB_STYLE_CSS)
+}
+
+async fn app_js_handler() -> impl IntoResponse {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/javascript; charset=utf-8"),
+    );
+    (headers, WEB_APP_JS)
 }
 
 async fn health_handler(State(state): State<Arc<SharedServerState>>) -> impl IntoResponse {
