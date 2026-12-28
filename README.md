@@ -8,11 +8,16 @@ ScreenLAN is a lightweight, self-contained desktop sender written in Rust that c
 
 ## Features
 
-- **Zero-setup web receiver built in**: Open `http://<LOCAL_IP>:9876/` from any browser on your LAN to connect immediately (no mixed-content or HTTPS issues).
-- **Low-latency LAN streaming**: WebSocket binary JPEG pipeline with automatic frame dropping to prevent lag buildup.
-- **Live mouse cursor rendering**: Captures and composites the mouse cursor onto the streamed display across Windows, Linux, and macOS.
+- **Zero-setup web receiver built in**: Open `http://<LOCAL_IP>:9876/`, `http://screenlan.local:9876/` (mDNS), or scan the built-in **QR code** from any browser on your LAN — no external server or HTTPS issues.
+- **Dirty-region delta streaming & frame skipping**: Skips identical frames and sends only changed screen rectangles (`SLT1` delta tiles) to dramatically reduce CPU usage and Wi-Fi bandwidth.
+- **Adaptive quality / FPS (ABR)**: Automatically adjusts JPEG quality and frame rate based on measured Wi-Fi latency (RTT).
+- **Real OS cursor rendering**: Captures and composites the actual Windows cursor bitmap (arrow, hand, I-beam text cursor, resize arrows) and renders cursor overlays across Linux and macOS.
+- **Optional remote mouse, touch & keyboard control**: Enable remote input from the sender to click, scroll, type, or use a tablet as a secondary touchscreen.
+- **System audio streaming**: Stream host PC audio (WASAPI loopback on Windows) directly to the receiver browser via Web Audio API.
+- **Screen rotation (0° / 90° / 180° / 270°)**: Rotate the display in the web HUD for vertical monitors or portrait tablets.
+- **System Tray, OS login autostart & auto-broadcast**: Minimize to tray, launch on startup, and start broadcasting automatically (`--auto-start`).
 - **Silent background auto-updates**: Automatically checks GitHub Releases and updates in place without reinstalling.
-- **Multilingual interface**: Choose between **French, English, Spanish, and German** during installation or anytime in settings.
+- **Multilingual desktop & web UI**: Choose between **French, English, Spanish, and German** during installation or anytime in the desktop app and web receiver.
 - **Native desktop GUI + headless CLI**: Modern dark `egui`/`eframe` interface with a `--headless` terminal mode.
 - **Live runtime controls** (from both the desktop app and the browser): monitor selection, target FPS (`15` / `30` / `60`), JPEG quality (`30%` – `95%`), and resolution scale (`50%` / `75%` / `100%`).
 - **Fullscreen HUD**: Auto-hiding overlay showing FPS, RTT latency, bitrate, and resolution, with Screen Wake Lock and automatic reconnection.
@@ -25,12 +30,12 @@ ScreenLAN is a lightweight, self-contained desktop sender written in Rust that c
 
 Download the latest installer for your operating system from the [GitHub Releases](https://github.com/ADTCyan/Screenlan/releases) page:
 
-- **Windows (x64)**: Run `screenlan-sender_0.3.0_x64-setup.exe`.
+- **Windows (x64)**: Run `screenlan-sender_0.4.0_x64-setup.exe`.
 - **Linux (Debian / Ubuntu amd64)**:
   ```bash
-  sudo apt install ./screenlan-sender_0.3.0_amd64.deb
+  sudo apt install ./screenlan-sender_0.4.0_amd64.deb
   ```
-- **macOS (Apple Silicon / arm64)**: Open `ScreenLAN_0.3.0_aarch64.dmg` and drag **ScreenLAN** to Applications. On first launch, grant **Screen Recording** permission in *System Settings → Privacy & Security*.
+- **macOS (Apple Silicon / arm64)**: Open `ScreenLAN_0.4.0_aarch64.dmg` and drag **ScreenLAN** to Applications. On first launch, grant **Screen Recording** permission in *System Settings → Privacy & Security*.
 
 ---
 
@@ -109,7 +114,7 @@ Screenlan/
 - **Windows / macOS**: No extra system packages required.
 - **Linux (Ubuntu / Debian)** for full native capture (`xcap` X11 + Wayland PipeWire):
   ```bash
-  sudo apt install libxcb1-dev libxrandr-dev libpipewire-0.3-dev libclang-dev pkg-config
+  sudo apt install libxcb1-dev libxrandr-dev libpipewire-0.3-dev libclang-dev pkg-config libssl-dev libasound2-dev
   ```
 
 ### Run Locally

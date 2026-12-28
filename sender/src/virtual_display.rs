@@ -10,6 +10,7 @@ pub enum VirtualDisplayPosition {
 pub struct VirtualDisplayStatus {
     pub active: bool,
     pub output_name: Option<String>,
+    #[allow(dead_code)]
     pub driver_hint: String,
     pub driver_url: Option<&'static str>,
 }

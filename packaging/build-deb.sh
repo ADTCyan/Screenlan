@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="0.3.0"
+VERSION="0.4.0"
 ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 BIN_PATH="${1:-$ROOT_DIR/sender/target/release/screenlan-sender}"
 OUT_DIR="$ROOT_DIR/dist"

@@ -57,6 +57,20 @@ html, body {
   gap: 20px;
 }
 
+.brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lang-select {
+  padding: 6px 10px !important;
+  font-size: 12px !important;
+  font-weight: 700;
+  border-radius: 8px !important;
+}
+
 .brand {
   display: flex;
   align-items: center;
@@ -176,6 +190,12 @@ select:focus {
 
 .btn-danger:hover {
   background: rgba(239, 68, 68, 0.3);
+}
+
+.btn-active {
+  background: rgba(34, 197, 94, 0.2);
+  border-color: rgba(34, 197, 94, 0.5);
+  color: #86efac;
 }
 
 .btn-sm {
@@ -383,10 +403,29 @@ code {
   height: 100%;
   object-fit: contain;
   display: block;
+  touch-action: none;
+  outline: none;
+  transition: transform 0.15s ease;
 }
 
 #screen-canvas.fill-mode {
   object-fit: fill;
+}
+
+#screen-canvas.rot-90 {
+  transform: rotate(90deg);
+  width: 100vh;
+  height: 100vw;
+}
+
+#screen-canvas.rot-180 {
+  transform: rotate(180deg);
+}
+
+#screen-canvas.rot-270 {
+  transform: rotate(270deg);
+  width: 100vh;
+  height: 100vw;
 }
 
 .overlay-status {

@@ -1,6 +1,6 @@
 [package]
 name = "screenlan-sender"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 authors = ["ADT"]
 description = "ScreenLAN — Turn any computer into a secondary display over your local network (LAN)"
@@ -12,19 +12,25 @@ native-capture = ["dep:xcap"]
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4.5", features = ["derive"] }
+cpal = "0.15"
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 futures-util = "0.3"
 jpeg-encoder = "0.6"
 local-ip-address = "0.6"
+mdns-sd = "0.11"
+qrcode = { version = "0.14", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
 xcap = { version = "0.11", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = { version = "0.13", features = ["randr"] }
+x11rb = { version = "0.13", features = ["randr", "xtest"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+tray-icon = "0.19"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

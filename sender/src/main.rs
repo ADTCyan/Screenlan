@@ -1,10 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
+mod autostart;
 mod capture;
 mod encoder;
 mod gui;
 mod i18n;
+mod input;
+mod mdns;
 mod server;
+mod tray;
 mod updater;
 mod virtual_display;
 
@@ -15,38 +20,42 @@ use server::{detect_local_ip, probe_monitors, start_server, StreamConfig};
 #[command(
     name = "screenlan-sender",
     version,
-    about = "Diffuse votre écran sur le réseau local (LAN) vers le récepteur web ScreenLAN"
+    about = "Turn any computer into a secondary display over your local network (LAN)"
 )]
 struct Args {
-    /// Lancer sans interface graphique (mode terminal / serveur)
+    /// Run without graphical interface (terminal / server mode)
     #[arg(long)]
     headless: bool,
 
-    /// Port TCP d'écoute (HTTP + WebSocket)
+    /// Start broadcasting automatically when launching the GUI
+    #[arg(long)]
+    auto_start: bool,
+
+    /// Listening TCP port (HTTP + WebSocket)
     #[arg(short, long, default_value_t = 9876)]
     port: u16,
 
-    /// Index de l'écran à capturer (0 = premier écran)
+    /// Monitor index to capture (0 = primary)
     #[arg(short, long, default_value_t = 0)]
     monitor: usize,
 
-    /// Images par seconde cibles (1-60)
+    /// Target frames per second (1-60)
     #[arg(short, long, default_value_t = 30)]
     fps: u32,
 
-    /// Qualité JPEG (20-98)
+    /// JPEG quality (20-98)
     #[arg(short, long, default_value_t = 75)]
     quality: u8,
 
-    /// Facteur d'échelle (0.25 à 1.0)
+    /// Resolution scale factor (0.25 to 1.0)
     #[arg(short, long, default_value_t = 1.0)]
     scale: f32,
 
-    /// Lister les écrans disponibles puis quitter
+    /// List available monitors and exit
     #[arg(long)]
     list_monitors: bool,
 
-    /// Diffuser une mire animée (utile pour tester le réseau sans écran)
+    /// Stream an animated test pattern (useful for network testing)
     #[arg(long)]
     test_pattern: bool,
 }
@@ -58,46 +67,61 @@ fn main() {
     if args.list_monitors {
         match probe_monitors(args.test_pattern) {
             Ok(monitors) => {
-                println!("Écrans disponibles :");
+                println!("Available monitors:");
                 for m in &monitors {
-                    let primary = if m.is_primary { " [principal]" } else { "" };
-                    println!("  [{}] {} — {}x{}{}", m.index, m.name, m.width, m.height, primary);
+                    let primary = if m.is_primary { " [primary]" } else { "" };
+                    println!(
+                        "  [{}] {} — {}x{}{}",
+                        m.index, m.name, m.width, m.height, primary
+                    );
                 }
             }
             Err(e) => {
-                eprintln!("❌ {e}");
+                eprintln!("Error: {e}");
                 std::process::exit(1);
             }
         }
         return;
     }
 
+    let settings = autostart::AppSettings::load();
     let config = StreamConfig {
         fps: args.fps.clamp(1, 60),
         quality: args.quality.clamp(20, 98),
         scale: args.scale.clamp(0.25, 1.0),
         monitor: args.monitor,
+        adaptive: settings.adaptive_quality,
+        allow_remote_input: settings.allow_remote_input,
+        audio_enabled: settings.audio_enabled,
     };
 
     if args.headless {
-        let srv = match start_server(args.port, config.clone(), args.test_pattern) {
+        let lang_code = i18n::Lang::load().code().to_string();
+        let srv = match start_server(args.port, config.clone(), args.test_pattern, lang_code) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("❌ {e}");
+                eprintln!("Error: {e}");
                 std::process::exit(1);
             }
         };
 
         let ip = detect_local_ip();
         println!("\n╔══════════════════════════════════════════════════════╗");
-        println!("║           ScreenLAN — Émetteur (Headless)            ║");
+        println!("║           ScreenLAN — Sender (Headless)              ║");
         println!("╚══════════════════════════════════════════════════════╝");
-        println!("  🌐 Local IP address  : {ip}:{}", args.port);
-        println!("  🔗 Direct LAN link   : http://{ip}:{}/", args.port);
-        println!("  ⚙️  Paramètres         : {} FPS | Qualité {}% | Échelle {:.0}%", config.fps, config.quality, config.scale * 100.0);
-        println!("\n  Appuyez sur Ctrl+C pour arrêter.\n");
+        println!("  Local IP address  : {ip}:{}", args.port);
+        println!("  Direct LAN link   : http://{ip}:{}/", args.port);
+        if srv.mdns_active {
+            println!("  mDNS link         : http://{}:{}/", mdns::MDNS_HOSTNAME, args.port);
+        }
+        println!(
+            "  Settings          : {} FPS | Quality {}% | Scale {:.0}%",
+            config.fps,
+            config.quality,
+            config.scale * 100.0
+        );
+        println!("\n  Press Ctrl+C to stop.\n");
 
-        // Block until Ctrl+C
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
             let _ = tokio::signal::ctrl_c().await;
@@ -107,15 +131,15 @@ fn main() {
     }
 
     // Under ChromeOS Crostini (Sommelier), winit's Wayland backend has broken pointer/click handling.
-    // Force the X11 (XWayland) backend automatically when DISPLAY is available.
     #[cfg(target_os = "linux")]
     if std::env::var_os("SOMMELIER_VERSION").is_some() && std::env::var_os("DISPLAY").is_some() {
         std::env::remove_var("WAYLAND_DISPLAY");
         std::env::remove_var("EGL_PLATFORM");
     }
 
-    if let Err(e) = gui::run_gui(args.port, config, args.test_pattern) {
-        eprintln!("❌ {e}");
+    let auto_start = args.auto_start || settings.auto_start_broadcast;
+    if let Err(e) = gui::run_gui(args.port, config, args.test_pattern, auto_start) {
+        eprintln!("Error: {e}");
         std::process::exit(1);
     }
 }

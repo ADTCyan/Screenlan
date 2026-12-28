@@ -1,36 +1,43 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ScreenLAN — Écran supplémentaire en réseau local</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ScreenLAN — Secondary Display over LAN</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <!-- Écran de connexion -->
+  <!-- Connection View -->
   <main id="connect-view" class="connect-view">
     <div class="card">
-      <div class="brand">
-        <div class="logo">SL</div>
-        <div>
-          <h1>ScreenLAN</h1>
-          <p class="subtitle">Transformez ce PC en écran supplémentaire via LAN</p>
+      <div class="brand-row">
+        <div class="brand">
+          <div class="logo">SL</div>
+          <div>
+            <h1>ScreenLAN</h1>
+            <p class="subtitle" data-i18n="subtitle">Turn this device into a secondary display over LAN</p>
+          </div>
         </div>
+        <select id="lang-select" class="lang-select" aria-label="Language">
+          <option value="fr">FR</option>
+          <option value="en">EN</option>
+          <option value="es">ES</option>
+          <option value="de">DE</option>
+        </select>
       </div>
 
       <div id="https-warning" class="alert alert-warning hidden">
-        <strong>Page ouverte en HTTPS :</strong> les navigateurs bloquent les connexions directes
-        <code>ws://</code> vers une IP locale.
+        <strong data-i18n="httpsTitle">HTTPS page detected:</strong>
+        <span data-i18n="httpsBody">browsers block direct ws:// connections to local IPs.</span>
         <div class="alert-actions">
-          <button type="button" id="switch-http-btn" class="btn btn-sm">Ouvrir en HTTP</button>
-          <span class="hint">Ou autorisez le « Contenu non sécurisé » dans les paramètres du site.</span>
+          <button type="button" id="switch-http-btn" class="btn btn-sm" data-i18n="openHttp">Open in HTTP</button>
         </div>
       </div>
 
       <form id="connect-form" class="form">
         <div class="input-row">
           <div class="field field-ip">
-            <label for="host-input">IP locale du PC émetteur</label>
+            <label for="host-input" data-i18n="hostLabel">Host PC local IP or screenlan.local</label>
             <input
               id="host-input"
               type="text"
@@ -41,7 +48,7 @@
             />
           </div>
           <div class="field field-port">
-            <label for="port-input">Port</label>
+            <label for="port-input" data-i18n="portLabel">Port</label>
             <input
               id="port-input"
               type="number"
@@ -53,30 +60,30 @@
           </div>
         </div>
 
-        <button type="submit" id="connect-btn" class="btn btn-primary">
-          Se connecter à l'écran
+        <button type="submit" id="connect-btn" class="btn btn-primary" data-i18n="connectBtn">
+          Connect to Display
         </button>
 
         <div id="connect-error" class="alert alert-error hidden"></div>
       </form>
 
       <div id="recent-container" class="recent hidden">
-        <span class="recent-label">Connexions récentes :</span>
+        <span class="recent-label" data-i18n="recentLabel">Recent connections:</span>
         <div id="recent-list" class="recent-list"></div>
       </div>
 
       <div class="help-box">
-        <p><strong>Comment démarrer :</strong></p>
+        <p><strong data-i18n="helpTitle">How to start:</strong></p>
         <ol>
-          <li>Lancez <code>screenlan-sender</code> sur le PC qui envoie son écran.</li>
-          <li>Recopiez l'adresse IP locale affichée dans le terminal (ex. <code>192.168.1.42</code>).</li>
-          <li>Cliquez sur <strong>Se connecter</strong> puis passez en <strong>Plein écran</strong>.</li>
+          <li data-i18n="helpStep1">Launch ScreenLAN on the host PC and click Start Broadcasting.</li>
+          <li data-i18n="helpStep2">Open the displayed local link (http://&lt;IP&gt;:9876/) or scan the QR code.</li>
+          <li data-i18n="helpStep3">Click Fullscreen to use this device as a secondary display.</li>
         </ol>
       </div>
     </div>
   </main>
 
-  <!-- Vue flux vidéo plein écran -->
+  <!-- Fullscreen Video Viewer -->
   <section id="viewer-view" class="viewer-view hidden">
     <header id="hud" class="hud">
       <div class="hud-left">
@@ -95,7 +102,7 @@
 
       <div class="hud-controls">
         <label class="ctrl">
-          <span>Écran</span>
+          <span data-i18n="hudMonitor">Monitor</span>
           <select id="monitor-select"></select>
         </label>
 
@@ -109,7 +116,7 @@
         </label>
 
         <label class="ctrl">
-          <span>Échelle</span>
+          <span data-i18n="hudScale">Scale</span>
           <select id="scale-select">
             <option value="0.5">50%</option>
             <option value="0.75">75%</option>
@@ -118,27 +125,24 @@
         </label>
 
         <label class="ctrl ctrl-range">
-          <span>Qualité <strong id="quality-value">75%</strong></span>
+          <span><span data-i18n="hudQuality">Quality</span> <strong id="quality-value">75%</strong></span>
           <input id="quality-range" type="range" min="30" max="95" step="5" value="75" />
         </label>
 
-        <button type="button" id="fit-btn" class="btn btn-sm" title="Changer le mode d'ajustement">
-          Ajuster
-        </button>
-        <button type="button" id="fullscreen-btn" class="btn btn-sm btn-primary">
-          Plein écran
-        </button>
-        <button type="button" id="disconnect-btn" class="btn btn-sm btn-danger">
-          Déconnecter
-        </button>
+        <button type="button" id="rotate-btn" class="btn btn-sm" title="Rotate">0°</button>
+        <button type="button" id="audio-btn" class="btn btn-sm">Audio: OFF</button>
+        <button type="button" id="control-btn" class="btn btn-sm hidden">Control: ON</button>
+        <button type="button" id="fit-btn" class="btn btn-sm" data-i18n="fitContain">Fit</button>
+        <button type="button" id="fullscreen-btn" class="btn btn-sm btn-primary" data-i18n="fullscreen">Fullscreen</button>
+        <button type="button" id="disconnect-btn" class="btn btn-sm btn-danger" data-i18n="disconnect">Disconnect</button>
       </div>
     </header>
 
     <div id="canvas-wrap" class="canvas-wrap">
-      <canvas id="screen-canvas"></canvas>
+      <canvas id="screen-canvas" tabindex="0"></canvas>
       <div id="overlay-status" class="overlay-status hidden">
         <div class="spinner"></div>
-        <p id="overlay-message">Connexion en cours…</p>
+        <p id="overlay-message">Connecting…</p>
       </div>
     </div>
   </section>
