@@ -32,24 +32,24 @@ struct Args {
     auto_start: bool,
 
     /// Listening TCP port (HTTP + WebSocket)
-    #[arg(short, long, default_value_t = 9876)]
-    port: u16,
+    #[arg(short, long)]
+    port: Option<u16>,
 
     /// Monitor index to capture (0 = primary)
-    #[arg(short, long, default_value_t = 0)]
-    monitor: usize,
+    #[arg(short, long)]
+    monitor: Option<usize>,
 
     /// Target frames per second (1-60)
-    #[arg(short, long, default_value_t = 30)]
-    fps: u32,
+    #[arg(short, long)]
+    fps: Option<u32>,
 
     /// JPEG quality (20-98)
-    #[arg(short, long, default_value_t = 75)]
-    quality: u8,
+    #[arg(short, long)]
+    quality: Option<u8>,
 
     /// Resolution scale factor (0.25 to 1.0)
-    #[arg(short, long, default_value_t = 1.0)]
-    scale: f32,
+    #[arg(short, long)]
+    scale: Option<f32>,
 
     /// List available monitors and exit
     #[arg(long)]
@@ -85,11 +85,12 @@ fn main() {
     }
 
     let settings = autostart::AppSettings::load();
+    let effective_port = args.port.unwrap_or(settings.port);
     let config = StreamConfig {
-        fps: args.fps.clamp(1, 60),
-        quality: args.quality.clamp(20, 98),
-        scale: args.scale.clamp(0.25, 1.0),
-        monitor: args.monitor,
+        fps: args.fps.unwrap_or(settings.fps).clamp(1, 60),
+        quality: args.quality.unwrap_or(settings.quality).clamp(20, 98),
+        scale: args.scale.unwrap_or(settings.scale).clamp(0.25, 1.0),
+        monitor: args.monitor.unwrap_or(settings.monitor),
         adaptive: settings.adaptive_quality,
         allow_remote_input: settings.allow_remote_input,
         audio_enabled: settings.audio_enabled,
@@ -97,7 +98,7 @@ fn main() {
 
     if args.headless {
         let lang_code = i18n::Lang::load().code().to_string();
-        let srv = match start_server(args.port, config.clone(), args.test_pattern, lang_code) {
+        let srv = match start_server(effective_port, config.clone(), args.test_pattern, lang_code) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("Error: {e}");
@@ -109,10 +110,10 @@ fn main() {
         println!("\n╔══════════════════════════════════════════════════════╗");
         println!("║           ScreenLAN — Sender (Headless)              ║");
         println!("╚══════════════════════════════════════════════════════╝");
-        println!("  Local IP address  : {ip}:{}", args.port);
-        println!("  Direct LAN link   : http://{ip}:{}/", args.port);
+        println!("  Local IP address  : {ip}:{effective_port}");
+        println!("  Direct LAN link   : http://{ip}:{effective_port}/");
         if srv.mdns_active {
-            println!("  mDNS link         : http://{}:{}/", mdns::MDNS_HOSTNAME, args.port);
+            println!("  mDNS link         : http://{}:{effective_port}/", mdns::MDNS_HOSTNAME);
         }
         println!(
             "  Settings          : {} FPS | Quality {}% | Scale {:.0}%",
@@ -138,7 +139,7 @@ fn main() {
     }
 
     let auto_start = args.auto_start || settings.auto_start_broadcast;
-    if let Err(e) = gui::run_gui(args.port, config, args.test_pattern, auto_start) {
+    if let Err(e) = gui::run_gui(effective_port, config, args.test_pattern, auto_start) {
         eprintln!("Error: {e}");
         std::process::exit(1);
     }

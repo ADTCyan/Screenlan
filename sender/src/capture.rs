@@ -205,39 +205,33 @@ impl Capturer {
         }
     }
 
-    /// Returns (x, y, width, height) of the active monitor in virtual desktop coordinates.
-    pub fn active_monitor_bounds(&self) -> (i32, i32, u32, u32) {
+    /// Returns (x, y, width, height) for every available monitor in virtual desktop coordinates.
+    pub fn all_monitor_bounds(&self) -> Vec<(i32, i32, u32, u32)> {
         match self {
             #[cfg(feature = "native-capture")]
-            Self::Native {
-                monitors,
-                active_index,
-            } => {
-                if let Some(m) = monitors.get(*active_index) {
+            Self::Native { monitors, .. } => monitors
+                .iter()
+                .map(|m| {
                     (
                         m.x().unwrap_or(0),
                         m.y().unwrap_or(0),
                         m.width().unwrap_or(1920),
                         m.height().unwrap_or(1080),
                     )
-                } else {
-                    (0, 0, 1920, 1080)
-                }
-            }
+                })
+                .collect(),
             #[cfg(all(target_os = "linux", not(feature = "native-capture")))]
-            Self::X11 {
-                monitors,
-                active_index,
-                ..
-            } => {
-                if let Some(m) = monitors.get(*active_index) {
-                    (m.x as i32, m.y as i32, m.width as u32, m.height as u32)
-                } else {
-                    (0, 0, 1920, 1080)
-                }
-            }
-            Self::TestPattern { width, height, .. } => (0, 0, *width, *height),
+            Self::X11 { monitors, .. } => monitors
+                .iter()
+                .map(|m| (m.x as i32, m.y as i32, m.width as u32, m.height as u32))
+                .collect(),
+            Self::TestPattern { width, height, .. } => vec![(0, 0, *width, *height)],
         }
+    }
+
+    pub fn capture_monitor(&mut self, index: usize) -> Result<CapturedFrame, String> {
+        self.set_monitor(index);
+        self.capture_frame()
     }
 
     pub fn set_monitor(&mut self, index: usize) {

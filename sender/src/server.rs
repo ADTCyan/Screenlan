@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     net::SocketAddr,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
@@ -23,7 +24,7 @@ use tokio::sync::{broadcast, oneshot};
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::audio;
-use crate::capture::{Capturer, MonitorInfo};
+use crate::capture::{CapturedFrame, Capturer, MonitorInfo};
 use crate::encoder::{self, FrameDiff};
 use crate::input::{self, RemoteInputEvent};
 use crate::mdns::{MdnsAdvertiser, MDNS_HOSTNAME};
@@ -55,12 +56,16 @@ impl Default for StreamConfig {
 }
 
 pub struct SharedServerState {
-    pub frame_tx: broadcast::Sender<Arc<Vec<u8>>>,
+    /// Broadcasts `(monitor_index, encoded_packet)` so multiple clients can watch different monitors independently.
+    pub frame_tx: broadcast::Sender<(usize, Arc<Vec<u8>>)>,
     pub audio_tx: broadcast::Sender<Arc<Vec<u8>>>,
     pub config: Mutex<StreamConfig>,
     pub lang_code: Mutex<String>,
     pub monitors: Mutex<Vec<MonitorInfo>>,
-    pub active_bounds: Mutex<(i32, i32, u32, u32)>,
+    pub monitor_bounds: Mutex<Vec<(i32, i32, u32, u32)>>,
+    /// Map of client_id -> selected monitor index (enables independent multi-monitor streaming).
+    pub client_monitors: Mutex<HashMap<u64, usize>>,
+    pub next_client_id: AtomicU64,
     pub active_clients: Arc<AtomicUsize>,
     pub client_epoch: AtomicU64,
     pub last_client_rtt_ms: AtomicU32,
@@ -82,8 +87,20 @@ impl SharedServerState {
     pub fn sync_config(&self, new_cfg: StreamConfig) {
         self.audio_enabled_flag
             .store(new_cfg.audio_enabled, Ordering::Relaxed);
+        let new_monitor = new_cfg.monitor;
+        let old_monitor = self.config.lock().map(|c| c.monitor).unwrap_or(0);
         if let Ok(mut cfg) = self.config.lock() {
             *cfg = new_cfg;
+        }
+        // If host explicitly changed the default monitor, update clients that were watching the previous default
+        if new_monitor != old_monitor {
+            if let Ok(mut map) = self.client_monitors.lock() {
+                for m in map.values_mut() {
+                    if *m == old_monitor {
+                        *m = new_monitor;
+                    }
+                }
+            }
         }
         self.client_epoch.fetch_add(1, Ordering::Relaxed);
     }
@@ -92,6 +109,18 @@ impl SharedServerState {
         if let Ok(mut l) = self.lang_code.lock() {
             *l = code.to_string();
         }
+    }
+
+    /// Returns the deduplicated list of monitor indices currently watched by >= 1 receiver.
+    fn watched_monitors(&self) -> Vec<usize> {
+        let mut list: Vec<usize> = self
+            .client_monitors
+            .lock()
+            .map(|m| m.values().copied().collect())
+            .unwrap_or_default();
+        list.sort_unstable();
+        list.dedup();
+        list
     }
 }
 
@@ -174,21 +203,22 @@ pub fn start_server(
     test_pattern: bool,
     lang_code: String,
 ) -> Result<RunningServer, String> {
-    // Verify TCP port can be bound synchronously before spawning threads
     let std_listener = std::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
         .map_err(|e| format!("Cannot bind port {port}: {e}"))?;
     std_listener
         .set_nonblocking(true)
         .map_err(|e| format!("Non-blocking socket error: {e}"))?;
 
-    // Initialize Capturer inside the capture thread so !Send platform handles (Windows HMONITOR)
-    // never cross thread boundaries.
     let initial_monitor = initial_config.monitor;
     let (init_tx, init_rx) =
-        std::sync::mpsc::channel::<Result<(Vec<MonitorInfo>, usize, (i32, i32, u32, u32)), String>>();
+        std::sync::mpsc::channel::<Result<(Vec<MonitorInfo>, usize, Vec<(i32, i32, u32, u32)>), String>>();
     let (state_tx, state_rx) =
         std::sync::mpsc::channel::<(Arc<SharedServerState>, Arc<AtomicBool>)>();
 
+    // Bounded 2-slot pipeline channel between Capture Thread and Encode Thread
+    let (raw_tx, raw_rx) = std::sync::mpsc::sync_channel::<(usize, CapturedFrame)>(2);
+
+    // Stage 1: Capture Thread (owns !Send Windows HMONITOR handles)
     std::thread::spawn(move || {
         let mut capturer = match Capturer::new(initial_monitor, test_pattern, 1280, 720) {
             Ok(c) => c,
@@ -200,9 +230,9 @@ pub fn start_server(
 
         let monitors = capturer.list_monitors();
         let active_monitor = capturer.active_monitor();
-        let initial_bounds = capturer.active_monitor_bounds();
+        let all_bounds = capturer.all_monitor_bounds();
         if init_tx
-            .send(Ok((monitors, active_monitor, initial_bounds)))
+            .send(Ok((monitors, active_monitor, all_bounds)))
             .is_err()
         {
             return;
@@ -212,145 +242,54 @@ pub fn start_server(
             return;
         };
 
-        let mut seq: u32 = 0;
-        let mut prev_frame: Option<(u32, u32, Vec<u8>)> = None;
-        let mut last_epoch: u64 = u64::MAX;
-        let mut last_scale: f32 = -1.0;
-        let mut last_full_send = Instant::now();
-        let mut abr_quality_offset: i16 = 0;
         let mut abr_fps_cap: u32 = 60;
         let mut last_abr_adjust = Instant::now();
 
         while !capture_stop.load(Ordering::Relaxed) {
-            let clients = capture_state.active_clients.load(Ordering::Relaxed);
-            if clients == 0 {
-                prev_frame = None;
-                std::thread::sleep(Duration::from_millis(80));
+            let watched = capture_state.watched_monitors();
+            if watched.is_empty() {
+                std::thread::sleep(Duration::from_millis(60));
                 continue;
             }
 
             let cfg = capture_state.config.lock().unwrap().clone();
-            if capturer.active_monitor() != cfg.monitor {
-                capturer.set_monitor(cfg.monitor);
-                prev_frame = None;
-                let bounds = capturer.active_monitor_bounds();
-                if let Ok(mut b) = capture_state.active_bounds.lock() {
-                    *b = bounds;
-                }
-            }
-
-            // Adaptive Bitrate / Quality (ABR) based on measured client RTT
             if cfg.adaptive && last_abr_adjust.elapsed() >= Duration::from_secs(2) {
                 last_abr_adjust = Instant::now();
                 let rtt = capture_state.last_client_rtt_ms.load(Ordering::Relaxed);
                 if rtt > 120 {
-                    abr_quality_offset = (abr_quality_offset - 8).max(-40);
                     abr_fps_cap = (abr_fps_cap.saturating_sub(5)).max(15);
-                } else if rtt > 75 {
-                    abr_quality_offset = (abr_quality_offset - 4).max(-30);
                 } else if rtt < 45 {
-                    abr_quality_offset = (abr_quality_offset + 5).min(0);
                     abr_fps_cap = (abr_fps_cap + 5).min(60);
                 }
             } else if !cfg.adaptive {
-                abr_quality_offset = 0;
                 abr_fps_cap = 60;
             }
 
-            let eff_quality = (cfg.quality as i16 + abr_quality_offset).clamp(30, 95) as u8;
             let eff_fps = cfg.fps.min(abr_fps_cap).max(1);
+            let tick_start = Instant::now();
 
-            let frame_start = Instant::now();
-            match capturer.capture_frame() {
-                Ok(frame) => {
-                    let cur_epoch = capture_state.client_epoch.load(Ordering::Relaxed);
-                    let force_full = prev_frame.is_none()
-                        || cur_epoch != last_epoch
-                        || (cfg.scale - last_scale).abs() > 0.01
-                        || last_full_send.elapsed() >= Duration::from_secs(3);
-
-                    let diff = if force_full {
-                        FrameDiff::FullFrame
-                    } else if let Some((pw, ph, ref prev_rgba)) = prev_frame {
-                        if pw == frame.width && ph == frame.height {
-                            encoder::compute_frame_diff(
-                                prev_rgba,
-                                &frame.rgba,
-                                frame.width,
-                                frame.height,
-                            )
-                        } else {
-                            FrameDiff::FullFrame
-                        }
-                    } else {
-                        FrameDiff::FullFrame
-                    };
-
-                    match diff {
-                        FrameDiff::Unchanged => {
-                            // Zero pixels changed — skip encoding and sending completely!
-                        }
-                        FrameDiff::DirtyRect { x, y, w, h } => {
-                            match encoder::encode_tile_packet(
-                                &frame.rgba,
-                                frame.width,
-                                frame.height,
-                                x,
-                                y,
-                                w,
-                                h,
-                                cfg.scale,
-                                eff_quality,
-                            ) {
-                                Ok(packet) => {
-                                    let _ = capture_state.frame_tx.send(Arc::new(packet));
-                                    prev_frame = Some((frame.width, frame.height, frame.rgba));
-                                }
-                                Err(e) => {
-                                    capture_state.push_log(format!("Tile encode error: {e}"));
-                                }
-                            }
-                        }
-                        FrameDiff::FullFrame => {
-                            seq = seq.wrapping_add(1);
-                            match encoder::encode_frame_packet(
-                                &frame.rgba,
-                                frame.width,
-                                frame.height,
-                                cfg.scale,
-                                eff_quality,
-                                seq,
-                            ) {
-                                Ok(packet) => {
-                                    let _ = capture_state.frame_tx.send(Arc::new(packet));
-                                    prev_frame = Some((frame.width, frame.height, frame.rgba));
-                                    last_epoch = cur_epoch;
-                                    last_scale = cfg.scale;
-                                    last_full_send = Instant::now();
-                                }
-                                Err(e) => {
-                                    capture_state.push_log(format!("Encode error: {e}"));
-                                }
-                            }
-                        }
+            for mon_idx in watched {
+                match capturer.capture_monitor(mon_idx) {
+                    Ok(frame) => {
+                        // Non-blocking try_send keeps capture pipelined without lag buildup
+                        let _ = raw_tx.try_send((mon_idx, frame));
                     }
-                }
-                Err(e) => {
-                    capture_state.push_log(format!("Capture error: {e}"));
-                    std::thread::sleep(Duration::from_millis(250));
-                    continue;
+                    Err(e) => {
+                        capture_state.push_log(format!("Capture error (monitor {mon_idx}): {e}"));
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
                 }
             }
 
             let target_duration = Duration::from_secs_f64(1.0 / eff_fps as f64);
-            let elapsed = frame_start.elapsed();
+            let elapsed = tick_start.elapsed();
             if elapsed < target_duration {
                 std::thread::sleep(target_duration - elapsed);
             }
         }
     });
 
-    let (monitors, active_monitor, initial_bounds) = init_rx
+    let (monitors, active_monitor, all_bounds) = init_rx
         .recv()
         .map_err(|_| "Capture thread initialization failed".to_string())??;
 
@@ -360,7 +299,7 @@ pub fn start_server(
     cfg.scale = cfg.scale.clamp(0.25, 1.0);
     cfg.monitor = active_monitor;
 
-    let (frame_tx, _) = broadcast::channel::<Arc<Vec<u8>>>(4);
+    let (frame_tx, _) = broadcast::channel::<(usize, Arc<Vec<u8>>)>(8);
     let (audio_tx, _) = broadcast::channel::<Arc<Vec<u8>>>(16);
     let stop_flag = Arc::new(AtomicBool::new(false));
     let active_clients = Arc::new(AtomicUsize::new(0));
@@ -372,13 +311,142 @@ pub fn start_server(
         config: Mutex::new(cfg),
         lang_code: Mutex::new(lang_code),
         monitors: Mutex::new(monitors),
-        active_bounds: Mutex::new(initial_bounds),
+        monitor_bounds: Mutex::new(all_bounds),
+        client_monitors: Mutex::new(HashMap::new()),
+        next_client_id: AtomicU64::new(1),
         active_clients: Arc::clone(&active_clients),
         client_epoch: AtomicU64::new(1),
         last_client_rtt_ms: AtomicU32::new(10),
         audio_enabled_flag: Arc::clone(&audio_enabled_flag),
         running: AtomicBool::new(true),
         logs: Mutex::new(Vec::new()),
+    });
+
+    // Stage 2: Dedicated Encode & Diff Thread (runs in parallel with Capture Thread!)
+    let encode_state = Arc::clone(&state);
+    let encode_stop = Arc::clone(&stop_flag);
+    std::thread::spawn(move || {
+        struct MonEncodeState {
+            prev_w: u32,
+            prev_h: u32,
+            prev_rgba: Vec<u8>,
+            last_epoch: u64,
+            last_scale: f32,
+            last_full_send: Instant,
+            seq: u32,
+        }
+
+        let mut per_mon: HashMap<usize, MonEncodeState> = HashMap::new();
+        let mut abr_quality_offset: i16 = 0;
+        let mut last_abr_adjust = Instant::now();
+
+        while !encode_stop.load(Ordering::Relaxed) {
+            let (mon_idx, frame) = match raw_rx.recv_timeout(Duration::from_millis(120)) {
+                Ok(item) => item,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if encode_state.active_clients.load(Ordering::Relaxed) == 0 {
+                        per_mon.clear();
+                    }
+                    continue;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+
+            let cfg = encode_state.config.lock().unwrap().clone();
+
+            if cfg.adaptive && last_abr_adjust.elapsed() >= Duration::from_secs(2) {
+                last_abr_adjust = Instant::now();
+                let rtt = encode_state.last_client_rtt_ms.load(Ordering::Relaxed);
+                if rtt > 120 {
+                    abr_quality_offset = (abr_quality_offset - 8).max(-40);
+                } else if rtt > 75 {
+                    abr_quality_offset = (abr_quality_offset - 4).max(-30);
+                } else if rtt < 45 {
+                    abr_quality_offset = (abr_quality_offset + 5).min(0);
+                }
+            } else if !cfg.adaptive {
+                abr_quality_offset = 0;
+            }
+
+            let eff_quality = (cfg.quality as i16 + abr_quality_offset).clamp(30, 95) as u8;
+            let cur_epoch = encode_state.client_epoch.load(Ordering::Relaxed);
+
+            let diff = if let Some(st) = per_mon.get(&mon_idx) {
+                let force_full = cur_epoch != st.last_epoch
+                    || (cfg.scale - st.last_scale).abs() > 0.01
+                    || st.prev_w != frame.width
+                    || st.prev_h != frame.height
+                    || st.last_full_send.elapsed() >= Duration::from_secs(3);
+
+                if force_full {
+                    FrameDiff::FullFrame
+                } else {
+                    encoder::compute_frame_diff(&st.prev_rgba, &frame.rgba, frame.width, frame.height)
+                }
+            } else {
+                FrameDiff::FullFrame
+            };
+
+            match diff {
+                FrameDiff::Unchanged => {}
+                FrameDiff::DirtyRect { x, y, w, h } => {
+                    match encoder::encode_tile_packet(
+                        &frame.rgba,
+                        frame.width,
+                        frame.height,
+                        x,
+                        y,
+                        w,
+                        h,
+                        cfg.scale,
+                        eff_quality,
+                    ) {
+                        Ok(packet) => {
+                            let _ = encode_state.frame_tx.send((mon_idx, Arc::new(packet)));
+                            if let Some(st) = per_mon.get_mut(&mon_idx) {
+                                st.prev_rgba = frame.rgba;
+                            }
+                        }
+                        Err(e) => {
+                            encode_state.push_log(format!("Tile encode error: {e}"));
+                        }
+                    }
+                }
+                FrameDiff::FullFrame => {
+                    let next_seq = per_mon
+                        .get(&mon_idx)
+                        .map(|s| s.seq.wrapping_add(1))
+                        .unwrap_or(1);
+                    match encoder::encode_frame_packet(
+                        &frame.rgba,
+                        frame.width,
+                        frame.height,
+                        cfg.scale,
+                        eff_quality,
+                        next_seq,
+                    ) {
+                        Ok(packet) => {
+                            let _ = encode_state.frame_tx.send((mon_idx, Arc::new(packet)));
+                            per_mon.insert(
+                                mon_idx,
+                                MonEncodeState {
+                                    prev_w: frame.width,
+                                    prev_h: frame.height,
+                                    prev_rgba: frame.rgba,
+                                    last_epoch: cur_epoch,
+                                    last_scale: cfg.scale,
+                                    last_full_send: Instant::now(),
+                                    seq: next_seq,
+                                },
+                            );
+                        }
+                        Err(e) => {
+                            encode_state.push_log(format!("Encode error: {e}"));
+                        }
+                    }
+                }
+            }
+        }
     });
 
     let ip = detect_local_ip();
@@ -394,7 +462,6 @@ pub fn start_server(
         }
     ));
 
-    // Start system audio loopback capture thread (active only when audio_enabled & clients > 0)
     audio::spawn_audio_thread(
         audio_tx,
         audio_enabled_flag,
@@ -406,7 +473,6 @@ pub fn start_server(
         .send((Arc::clone(&state), Arc::clone(&stop_flag)))
         .map_err(|_| "Capture thread terminated unexpectedly".to_string())?;
 
-    // Tokio HTTP + WebSocket server thread
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let server_state = Arc::clone(&state);
     std::thread::spawn(move || {
@@ -428,6 +494,8 @@ pub fn start_server(
                 .route("/", get(root_handler))
                 .route("/style.css", get(style_handler))
                 .route("/app.js", get(app_js_handler))
+                .route("/manifest.json", get(manifest_handler))
+                .route("/icon.png", get(icon_handler))
                 .route("/health", get(health_handler))
                 .route("/ws", get(ws_handler))
                 .layer(cors)
@@ -456,6 +524,8 @@ pub fn start_server(
 const WEB_INDEX_HTML: &str = include_str!("../../web/index.html");
 const WEB_STYLE_CSS: &str = include_str!("../../web/style.css");
 const WEB_APP_JS: &str = include_str!("../../web/app.js");
+const WEB_MANIFEST_JSON: &str = include_str!("../../web/manifest.json");
+const WEB_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 async fn root_handler() -> impl IntoResponse {
     let mut headers = HeaderMap::new();
@@ -488,6 +558,21 @@ async fn app_js_handler() -> impl IntoResponse {
     (headers, WEB_APP_JS)
 }
 
+async fn manifest_handler() -> impl IntoResponse {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/manifest+json; charset=utf-8"),
+    );
+    (headers, WEB_MANIFEST_JSON)
+}
+
+async fn icon_handler() -> impl IntoResponse {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    (headers, WEB_ICON_PNG)
+}
+
 async fn health_handler(State(state): State<Arc<SharedServerState>>) -> impl IntoResponse {
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -514,16 +599,25 @@ async fn ws_handler(
 }
 
 async fn handle_socket(socket: WebSocket, state: Arc<SharedServerState>) {
+    let client_id = state.next_client_id.fetch_add(1, Ordering::Relaxed);
+    let default_monitor = state.config.lock().unwrap().monitor;
+    let my_monitor = Arc::new(AtomicUsize::new(default_monitor));
+
+    if let Ok(mut map) = state.client_monitors.lock() {
+        map.insert(client_id, default_monitor);
+    }
+
     let count = state.active_clients.fetch_add(1, Ordering::SeqCst) + 1;
-    // Force an immediate full frame for the newly connected receiver
     state.client_epoch.fetch_add(1, Ordering::Relaxed);
-    state.push_log(format!("Receiver connected ({count} active)"));
+    state.push_log(format!("Receiver #{client_id} connected ({count} active)"));
 
     let (mut ws_tx, mut ws_rx) = socket.split();
 
+    let mut initial_cfg = state.config.lock().unwrap().clone();
+    initial_cfg.monitor = default_monitor;
     let hello = ServerMsg::Hello {
         monitors: state.monitors.lock().unwrap().clone(),
-        config: state.config.lock().unwrap().clone(),
+        config: initial_cfg,
         lang: state.lang_code.lock().unwrap().clone(),
     };
     if let Ok(json) = serde_json::to_string(&hello) {
@@ -534,6 +628,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<SharedServerState>) {
     let mut audio_rx = state.audio_tx.subscribe();
     let (ctrl_tx, mut ctrl_rx) = tokio::sync::mpsc::channel::<String>(16);
 
+    let send_mon = Arc::clone(&my_monitor);
     let send_task = tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -544,8 +639,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<SharedServerState>) {
                 }
                 res = frame_rx.recv() => {
                     match res {
-                        Ok(packet) => {
-                            if ws_tx.send(Message::Binary((*packet).clone().into())).await.is_err() {
+                        Ok((mon_idx, packet)) => {
+                            if mon_idx == send_mon.load(Ordering::Relaxed)
+                                && ws_tx.send(Message::Binary((*packet).clone().into())).await.is_err()
+                            {
                                 break;
                             }
                         }
@@ -588,7 +685,17 @@ async fn handle_socket(socket: WebSocket, state: Arc<SharedServerState>) {
                             monitor,
                             adaptive,
                         } => {
-                            let updated = {
+                            // Monitor selection is independent per receiver client!
+                            if let Some(v) = monitor {
+                                let max = state.monitors.lock().unwrap().len().saturating_sub(1);
+                                let chosen = v.min(max);
+                                my_monitor.store(chosen, Ordering::Relaxed);
+                                if let Ok(mut map) = state.client_monitors.lock() {
+                                    map.insert(client_id, chosen);
+                                }
+                            }
+
+                            let mut updated = {
                                 let mut cfg = state.config.lock().unwrap();
                                 if let Some(v) = fps {
                                     cfg.fps = v.clamp(1, 60);
@@ -599,16 +706,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<SharedServerState>) {
                                 if let Some(v) = scale {
                                     cfg.scale = v.clamp(0.25, 1.0);
                                 }
-                                if let Some(v) = monitor {
-                                    let max = state.monitors.lock().unwrap().len().saturating_sub(1);
-                                    cfg.monitor = v.min(max);
-                                }
                                 if let Some(v) = adaptive {
                                     cfg.adaptive = v;
                                 }
                                 cfg.clone()
                             };
+                            updated.monitor = my_monitor.load(Ordering::Relaxed);
                             state.client_epoch.fetch_add(1, Ordering::Relaxed);
+
                             let reply = ServerMsg::Hello {
                                 monitors: state.monitors.lock().unwrap().clone(),
                                 config: updated,
@@ -625,10 +730,12 @@ async fn handle_socket(socket: WebSocket, state: Arc<SharedServerState>) {
                                 .map(|c| c.allow_remote_input)
                                 .unwrap_or(false);
                             if allowed {
+                                let mon_idx = my_monitor.load(Ordering::Relaxed);
                                 let bounds = state
-                                    .active_bounds
+                                    .monitor_bounds
                                     .lock()
-                                    .map(|b| *b)
+                                    .ok()
+                                    .and_then(|b| b.get(mon_idx).copied())
                                     .unwrap_or((0, 0, 1920, 1080));
                                 input::handle_remote_input(ev, bounds);
                             }
@@ -642,6 +749,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<SharedServerState>) {
     }
 
     send_task.abort();
+    if let Ok(mut map) = state.client_monitors.lock() {
+        map.remove(&client_id);
+    }
     let remaining = state.active_clients.fetch_sub(1, Ordering::SeqCst) - 1;
-    state.push_log(format!("Receiver disconnected ({remaining} active)"));
+    state.push_log(format!("Receiver #{client_id} disconnected ({remaining} active)"));
 }

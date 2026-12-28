@@ -9,13 +9,14 @@ ScreenLAN is a lightweight, self-contained desktop sender written in Rust that c
 ## Features
 
 - **Zero-setup web receiver built in**: Open `http://<LOCAL_IP>:9876/`, `http://screenlan.local:9876/` (mDNS), or scan the built-in **QR code** from any browser on your LAN — no external server or HTTPS issues.
+- **Pipelined multi-monitor streaming**: Dedicated capture and JPEG encoding threads run in parallel, with independent monitor selection per connected receiver so multiple devices can display different screens simultaneously.
 - **Dirty-region delta streaming & frame skipping**: Skips identical frames and sends only changed screen rectangles (`SLT1` delta tiles) to dramatically reduce CPU usage and Wi-Fi bandwidth.
 - **Adaptive quality / FPS (ABR)**: Automatically adjusts JPEG quality and frame rate based on measured Wi-Fi latency (RTT).
 - **Real OS cursor rendering**: Captures and composites the actual Windows cursor bitmap (arrow, hand, I-beam text cursor, resize arrows) and renders cursor overlays across Linux and macOS.
-- **Optional remote mouse, touch & keyboard control**: Enable remote input from the sender to click, scroll, type, or use a tablet as a secondary touchscreen.
-- **System audio streaming**: Stream host PC audio (WASAPI loopback on Windows) directly to the receiver browser via Web Audio API.
-- **Screen rotation (0° / 90° / 180° / 270°)**: Rotate the display in the web HUD for vertical monitors or portrait tablets.
-- **System Tray, OS login autostart & auto-broadcast**: Minimize to tray, launch on startup, and start broadcasting automatically (`--auto-start`).
+- **Optional remote mouse, touch & keyboard control**: Enable remote input across Windows, Linux, and macOS (with automatic double-cursor hiding on the web canvas) to click, scroll, type, or use a tablet as a secondary touchscreen.
+- **System audio streaming**: Stream host PC audio (WASAPI loopback on Windows, PipeWire/PulseAudio `.monitor` on Linux) directly to the receiver browser via Web Audio API.
+- **PWA fullscreen mode & keyboard shortcuts**: Add ScreenLAN to your home screen on iPad/iPhone/Android for true chromeless fullscreen, and use `F` (fullscreen), `R` (rotate), `M` (audio), and `C` (remote control) on desktop browsers.
+- **System Tray, OS login autostart & persistent settings**: Remembers your port, monitor, FPS, quality, scale, and options across restarts, with minimize-to-tray and `--auto-start`.
 - **Silent background auto-updates**: Automatically checks GitHub Releases and updates in place without reinstalling.
 - **Multilingual desktop & web UI**: Choose between **French, English, Spanish, and German** during installation or anytime in the desktop app and web receiver.
 - **Native desktop GUI + headless CLI**: Modern dark `egui`/`eframe` interface with a `--headless` terminal mode.
@@ -30,12 +31,12 @@ ScreenLAN is a lightweight, self-contained desktop sender written in Rust that c
 
 Download the latest installer for your operating system from the [GitHub Releases](https://github.com/ADTCyan/Screenlan/releases) page:
 
-- **Windows (x64)**: Run `screenlan-sender_0.4.0_x64-setup.exe`.
+- **Windows (x64)**: Run `screenlan-sender_0.5.0_x64-setup.exe`.
 - **Linux (Debian / Ubuntu amd64)**:
   ```bash
-  sudo apt install ./screenlan-sender_0.4.0_amd64.deb
+  sudo apt install ./screenlan-sender_0.5.0_amd64.deb
   ```
-- **macOS (Apple Silicon / arm64)**: Open `ScreenLAN_0.4.0_aarch64.dmg` and drag **ScreenLAN** to Applications. On first launch, grant **Screen Recording** permission in *System Settings → Privacy & Security*.
+- **macOS (Apple Silicon / Intel)**: Open `ScreenLAN_0.5.0_aarch64.dmg` (M1–M4) or `ScreenLAN_0.5.0_x64.dmg` (Intel) and drag **ScreenLAN** to Applications. On first launch, grant **Screen Recording** permission in *System Settings → Privacy & Security*.
 
 ---
 

@@ -5,9 +5,35 @@ pub enum TrayAction {
     Quit,
 }
 
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+
+/// Decodes the embedded `assets/icon.png` into `(rgba_bytes, width, height)`.
+pub fn load_app_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(APP_ICON_PNG));
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let bytes = &buf[..info.buffer_size()];
+
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => bytes.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for c in bytes.chunks_exact(3) {
+                out.extend_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+            out
+        }
+        _ => return None,
+    };
+
+    Some((rgba, info.width, info.height))
+}
+
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 mod platform {
-    use super::TrayAction;
+    use super::{load_app_icon_rgba, TrayAction};
+    use crate::i18n::Strings;
     use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -19,11 +45,11 @@ mod platform {
     }
 
     impl TrayController {
-        pub fn new() -> Option<Self> {
+        pub fn new(t: &Strings) -> Option<Self> {
             let menu = Menu::new();
-            let show_item = MenuItem::new("Show ScreenLAN", true, None);
-            let toggle_item = MenuItem::new("Start / Stop Broadcast", true, None);
-            let quit_item = MenuItem::new("Quit", true, None);
+            let show_item = MenuItem::new(t.tray_show, true, None);
+            let toggle_item = MenuItem::new(t.tray_toggle, true, None);
+            let quit_item = MenuItem::new(t.tray_quit, true, None);
 
             let show_id = show_item.id().clone();
             let toggle_id = toggle_item.id().clone();
@@ -33,10 +59,11 @@ mod platform {
             let _ = menu.append(&toggle_item);
             let _ = menu.append(&quit_item);
 
-            let icon = build_tray_icon()?;
+            let (rgba, w, h) = load_app_icon_rgba()?;
+            let icon = Icon::from_rgba(rgba, w, h).ok()?;
             let tray = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
-                .with_tooltip("ScreenLAN — Secondary Display")
+                .with_tooltip("ScreenLAN")
                 .with_icon(icon)
                 .build()
                 .ok()?;
@@ -72,40 +99,17 @@ mod platform {
             None
         }
     }
-
-    fn build_tray_icon() -> Option<Icon> {
-        let size = 32usize;
-        let mut rgba = vec![0u8; size * size * 4];
-        for y in 0..size {
-            for x in 0..size {
-                let idx = (y * size + x) * 4;
-                let border = x < 2 || y < 2 || x >= size - 2 || y >= size - 2;
-                let inner_screen = x >= 5 && x < size - 5 && y >= 6 && y < size - 9;
-                let stand = (x >= 13 && x < 19 && y >= size - 9 && y < size - 5)
-                    || (x >= 9 && x < 23 && y >= size - 5 && y < size - 3);
-                if border {
-                    rgba[idx..idx + 4].copy_from_slice(&[14, 165, 233, 255]);
-                } else if inner_screen {
-                    rgba[idx..idx + 4].copy_from_slice(&[56, 189, 248, 255]);
-                } else if stand {
-                    rgba[idx..idx + 4].copy_from_slice(&[226, 232, 240, 255]);
-                } else {
-                    rgba[idx..idx + 4].copy_from_slice(&[15, 23, 42, 255]);
-                }
-            }
-        }
-        Icon::from_rgba(rgba, size as u32, size as u32).ok()
-    }
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 mod platform {
     use super::TrayAction;
+    use crate::i18n::Strings;
 
     pub struct TrayController;
 
     impl TrayController {
-        pub fn new() -> Option<Self> {
+        pub fn new(_t: &Strings) -> Option<Self> {
             None
         }
 

@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    pub port: u16,
+    pub monitor: usize,
+    pub fps: u32,
+    pub quality: u8,
+    pub scale: f32,
     pub auto_start_broadcast: bool,
     pub minimize_to_tray: bool,
     pub adaptive_quality: bool,
@@ -15,6 +20,11 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            port: 9876,
+            monitor: 0,
+            fps: 30,
+            quality: 75,
+            scale: 1.0,
             auto_start_broadcast: false,
             minimize_to_tray: true,
             adaptive_quality: true,

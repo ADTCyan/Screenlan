@@ -10,8 +10,11 @@ use crate::capture::MonitorInfo;
 use crate::i18n::{Lang, Strings};
 use crate::mdns::MDNS_HOSTNAME;
 use crate::server::{detect_local_ip, probe_monitors, start_server, RunningServer, StreamConfig};
-use crate::tray::{TrayAction, TrayController};
-use crate::updater::{restart_into_new_version, start_background_updater, UpdateStatus};
+use crate::tray::{load_app_icon_rgba, TrayAction, TrayController};
+use crate::updater::{
+    check_now_async, restart_into_new_version, start_background_updater, UpdateStatus,
+    CURRENT_VERSION,
+};
 use crate::virtual_display::{
     create_virtual_display, detect_status, remove_virtual_display, VirtualDisplayPosition,
     VirtualDisplayStatus,
@@ -56,7 +59,7 @@ impl ScreenLanApp {
         let lang = Lang::load();
         let settings = AppSettings::load();
         let login_autostart = is_login_autostart_enabled();
-        let tray = TrayController::new();
+        let tray = TrayController::new(lang.strings());
         let update_status = Arc::new(Mutex::new(UpdateStatus::Idle));
         start_background_updater(Arc::clone(&update_status));
 
@@ -65,6 +68,11 @@ impl ScreenLanApp {
             Ok(list) => (list, None),
             Err(err) => (Vec::new(), Some(err)),
         };
+
+        let mut config = initial_config;
+        if !monitors.is_empty() && config.monitor >= monitors.len() {
+            config.monitor = 0;
+        }
 
         let mut app = Self {
             lang,
@@ -75,7 +83,7 @@ impl ScreenLanApp {
             update_status,
             local_ip,
             port_text: initial_port.to_string(),
-            config: initial_config,
+            config,
             test_pattern,
             monitors,
             server: None,
@@ -126,6 +134,10 @@ impl ScreenLanApp {
                 return;
             }
         };
+        if self.settings.port != port {
+            self.settings.port = port;
+            self.settings.save();
+        }
 
         self.local_ip = detect_local_ip();
         match start_server(
@@ -265,6 +277,11 @@ fn draw_title_bar(
                         .size(13.5)
                         .strong()
                         .color(Color32::from_rgb(241, 245, 249)),
+                );
+                ui.label(
+                    RichText::new(format!("v{CURRENT_VERSION}"))
+                        .size(11.0)
+                        .color(Color32::from_rgb(100, 116, 139)),
                 );
 
                 ui.add_space(8.0);
@@ -466,6 +483,36 @@ impl eframe::App for ScreenLanApp {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     // --- Silent Auto-Update Banner ---
                     match &update_state {
+                        UpdateStatus::Checking => {
+                            egui::Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied(148, 163, 184, 24))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(egui::Margin::same(8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(
+                                        RichText::new(t.checking_updates)
+                                            .size(12.0)
+                                            .color(Color32::from_rgb(203, 213, 225)),
+                                    );
+                                });
+                            ui.add_space(8.0);
+                        }
+                        UpdateStatus::UpToDate => {
+                            egui::Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied(34, 197, 94, 20))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(egui::Margin::same(8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(
+                                        RichText::new(format!("{} (v{CURRENT_VERSION})", t.up_to_date))
+                                            .size(12.0)
+                                            .color(Color32::from_rgb(134, 239, 172)),
+                                    );
+                                });
+                            ui.add_space(8.0);
+                        }
                         UpdateStatus::Downloading(ver) => {
                             egui::Frame::new()
                                 .fill(Color32::from_rgba_unmultiplied(56, 189, 248, 28))
@@ -707,6 +754,9 @@ impl eframe::App for ScreenLanApp {
                                     {
                                         self.refresh_monitors();
                                     }
+                                    if ui.button(t.check_updates_btn).clicked() {
+                                        check_now_async(Arc::clone(&self.update_status));
+                                    }
                                 },
                             );
                         });
@@ -905,6 +955,11 @@ impl eframe::App for ScreenLanApp {
                             });
 
                         if changed {
+                            self.settings.monitor = self.config.monitor;
+                            self.settings.fps = self.config.fps;
+                            self.settings.quality = self.config.quality;
+                            self.settings.scale = self.config.scale;
+                            settings_changed = true;
                             self.sync_live_config();
                         }
                         if settings_changed {
@@ -1074,12 +1129,22 @@ pub fn run_gui(
     test_pattern: bool,
     auto_start: bool,
 ) -> Result<(), String> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("ScreenLAN")
+        .with_decorations(false)
+        .with_inner_size([600.0, 780.0])
+        .with_min_inner_size([520.0, 620.0]);
+
+    if let Some((rgba, width, height)) = load_app_icon_rgba() {
+        viewport = viewport.with_icon(Arc::new(egui::IconData {
+            rgba,
+            width,
+            height,
+        }));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("ScreenLAN")
-            .with_decorations(false)
-            .with_inner_size([600.0, 780.0])
-            .with_min_inner_size([520.0, 620.0]),
+        viewport,
         ..Default::default()
     };
 

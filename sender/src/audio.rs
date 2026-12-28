@@ -55,7 +55,29 @@ fn run_capture_session(
         (dev, cfg)
     };
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    let (device, supported_config) = {
+        // Prefer PipeWire / PulseAudio `.monitor` loopback source for system audio on Linux
+        let monitor_dev = host.input_devices().ok().and_then(|mut devs| {
+            devs.find(|d| {
+                d.name()
+                    .map(|n| {
+                        let low = n.to_ascii_lowercase();
+                        low.contains("monitor") || low.contains("loopback")
+                    })
+                    .unwrap_or(false)
+            })
+        });
+        let dev = monitor_dev
+            .or_else(|| host.default_input_device())
+            .ok_or_else(|| "No audio monitor or input device".to_string())?;
+        let cfg = dev
+            .default_input_config()
+            .map_err(|e| format!("Default input config error: {e}"))?;
+        (dev, cfg)
+    };
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let (device, supported_config) = {
         let dev = host
             .default_input_device()

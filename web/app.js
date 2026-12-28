@@ -240,6 +240,7 @@
     controlBtn.classList.toggle("hidden", !serverAllowsInput);
     controlBtn.textContent = remoteControlActive ? t.controlOn : t.controlOff;
     controlBtn.classList.toggle("btn-active", serverAllowsInput && remoteControlActive);
+    canvas.classList.toggle("remote-control-active", serverAllowsInput && remoteControlActive);
     rotateBtn.textContent = `${rotationDeg}°`;
   }
 
@@ -747,6 +748,29 @@
     if (!canSendInput()) return;
     e.preventDefault();
     sendInput({ action: "key", key: e.key, down: false });
+  });
+
+  // --- Keyboard Shortcuts (F: Fullscreen, R: Rotate, M: Audio Mute, C: Remote Control) ---
+  window.addEventListener("keydown", (e) => {
+    if (viewerView.classList.contains("hidden")) return;
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;
+    const remoteCapturing = canSendInput() && document.activeElement === canvas;
+    if (remoteCapturing && !e.altKey) return;
+
+    const k = e.key.toLowerCase();
+    if (k === "f") {
+      e.preventDefault();
+      fullscreenBtn.click();
+    } else if (k === "r") {
+      e.preventDefault();
+      rotateBtn.click();
+    } else if (k === "m") {
+      e.preventDefault();
+      audioBtn.click();
+    } else if (k === "c" && serverAllowsInput) {
+      e.preventDefault();
+      controlBtn.click();
+    }
   });
 
   // --- Controls ---

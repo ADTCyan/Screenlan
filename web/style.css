@@ -412,6 +412,10 @@ code {
   object-fit: fill;
 }
 
+#screen-canvas.remote-control-active {
+  cursor: none;
+}
+
 #screen-canvas.rot-90 {
   transform: rotate(90deg);
   width: 100vh;

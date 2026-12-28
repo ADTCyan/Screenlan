@@ -309,7 +309,57 @@ mod platform {
         });
     }
 
-    pub fn key_event(_key: &str, _down: bool) {}
+    pub fn key_event(key: &str, down: bool) {
+        use x11rb::protocol::xproto::ConnectionExt as XprotoExt;
+        let keysym: u32 = match key {
+            "Backspace" => 0xff08,
+            "Tab" => 0xff09,
+            "Enter" => 0xff0d,
+            "Escape" => 0xff1b,
+            "Home" => 0xff50,
+            "ArrowLeft" => 0xff51,
+            "ArrowUp" => 0xff52,
+            "ArrowRight" => 0xff53,
+            "ArrowDown" => 0xff54,
+            "PageUp" => 0xff55,
+            "PageDown" => 0xff56,
+            "End" => 0xff57,
+            "Delete" => 0xffff,
+            "Shift" => 0xffe1,
+            "Control" => 0xffe3,
+            "Alt" => 0xffe9,
+            "Meta" => 0xffeb,
+            " " | "Space" => 0x0020,
+            s => {
+                let mut chars = s.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) if (c as u32) >= 0x20 && (c as u32) <= 0x7e => c as u32,
+                    _ => return,
+                }
+            }
+        };
+
+        let ev_type = if down { 2 } else { 3 }; // KeyPress / KeyRelease
+        with_x11(|conn, root| {
+            let min_kc = conn.setup().min_keycode;
+            let max_kc = conn.setup().max_keycode;
+            let count = max_kc.saturating_sub(min_kc).saturating_add(1);
+            if let Ok(cookie) = conn.get_keyboard_mapping(min_kc, count) {
+                if let Ok(map) = cookie.reply() {
+                    let per = map.keysyms_per_keycode as usize;
+                    if per > 0 {
+                        for (idx, chunk) in map.keysyms.chunks_exact(per).enumerate() {
+                            if chunk.iter().take(2).any(|&ks| ks == keysym) {
+                                let keycode = min_kc.wrapping_add(idx as u8);
+                                let _ = conn.xtest_fake_input(ev_type, keycode, 0, root, 0, 0, 0);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -331,6 +381,22 @@ mod platform {
             mouse_cursor_position: CGPoint,
             mouse_button: u32,
         ) -> *const c_void;
+        fn CGEventCreateScrollWheelEvent(
+            source: *const c_void,
+            units: u32,
+            wheel_count: u32,
+            wheel1: i32,
+        ) -> *const c_void;
+        fn CGEventCreateKeyboardEvent(
+            source: *const c_void,
+            virtual_key: u16,
+            key_down: bool,
+        ) -> *const c_void;
+        fn CGEventKeyboardSetUnicodeString(
+            event: *const c_void,
+            string_length: usize,
+            unicode_string: *const u16,
+        );
         fn CGEventPost(tap: u32, event: *const c_void);
     }
 
@@ -377,8 +443,70 @@ mod platform {
         }
     }
 
-    pub fn mouse_wheel(_dy: f32) {}
-    pub fn key_event(_key: &str, _down: bool) {}
+    pub fn mouse_wheel(dy: f32) {
+        let lines = (-dy.clamp(-10.0, 10.0) * 3.0).round() as i32;
+        if lines == 0 {
+            return;
+        }
+        unsafe {
+            let ev = CGEventCreateScrollWheelEvent(std::ptr::null(), 1, 1, lines);
+            if !ev.is_null() {
+                CGEventPost(0, ev);
+                CFRelease(ev);
+            }
+        }
+    }
+
+    fn map_macos_vk(key: &str) -> Option<u16> {
+        match key {
+            "Enter" => Some(36),
+            "Tab" => Some(48),
+            " " | "Space" => Some(49),
+            "Backspace" => Some(51),
+            "Escape" => Some(53),
+            "Meta" => Some(55),
+            "Shift" => Some(56),
+            "Alt" => Some(58),
+            "Control" => Some(59),
+            "Delete" => Some(117),
+            "ArrowLeft" => Some(123),
+            "ArrowRight" => Some(124),
+            "ArrowDown" => Some(125),
+            "ArrowUp" => Some(126),
+            "Home" => Some(115),
+            "End" => Some(119),
+            "PageUp" => Some(116),
+            "PageDown" => Some(121),
+            _ => None,
+        }
+    }
+
+    pub fn key_event(key: &str, down: bool) {
+        if let Some(vk) = map_macos_vk(key) {
+            unsafe {
+                let ev = CGEventCreateKeyboardEvent(std::ptr::null(), vk, down);
+                if !ev.is_null() {
+                    CGEventPost(0, ev);
+                    CFRelease(ev);
+                }
+            }
+            return;
+        }
+
+        let mut chars = key.chars();
+        if let (Some(ch), None) = (chars.next(), chars.next()) {
+            let mut buf = [0u16; 2];
+            let encoded = ch.encode_utf16(&mut buf);
+            unsafe {
+                let ev = CGEventCreateKeyboardEvent(std::ptr::null(), 0, down);
+                if !ev.is_null() {
+                    CGEventKeyboardSetUnicodeString(ev, encoded.len(), encoded.as_ptr());
+                    CGEventPost(0, ev);
+                    CFRelease(ev);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]

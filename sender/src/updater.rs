@@ -7,11 +7,13 @@ use std::time::Duration;
 use serde::Deserialize;
 
 const RELEASES_LATEST_URL: &str = "https://api.github.com/repos/ADTCyan/Screenlan/releases/latest";
-const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateStatus {
     Idle,
+    Checking,
+    UpToDate,
     Downloading(String),
     ReadyToRestart(String),
 }
@@ -58,6 +60,35 @@ pub fn start_background_updater(status: Arc<Mutex<UpdateStatus>>) {
                 break;
             }
             std::thread::sleep(Duration::from_secs(6 * 60 * 60));
+        }
+    });
+}
+
+/// Triggers an immediate manual update check in a background thread.
+pub fn check_now_async(status: Arc<Mutex<UpdateStatus>>) {
+    std::thread::spawn(move || {
+        if let Ok(mut s) = status.lock() {
+            if matches!(*s, UpdateStatus::Checking | UpdateStatus::Downloading(_) | UpdateStatus::ReadyToRestart(_)) {
+                return;
+            }
+            *s = UpdateStatus::Checking;
+        }
+        match check_and_apply_update(&status) {
+            Ok(Some(new_version)) => {
+                if let Ok(mut s) = status.lock() {
+                    *s = UpdateStatus::ReadyToRestart(new_version);
+                }
+            }
+            Ok(None) => {
+                if let Ok(mut s) = status.lock() {
+                    *s = UpdateStatus::UpToDate;
+                }
+            }
+            Err(_) => {
+                if let Ok(mut s) = status.lock() {
+                    *s = UpdateStatus::Idle;
+                }
+            }
         }
     });
 }
