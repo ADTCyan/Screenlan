@@ -21,6 +21,7 @@ permissions:
 
 jobs:
   build:
+    if: ${{ !inputs.macos_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -31,11 +32,7 @@ jobs:
           - os: windows-latest
             formats: nsis
             update_bin: screenlan-sender-windows-x64.exe
-          - os: macos-15-intel
-            formats: dmg
-            update_bin: screenlan-sender-macos-x64
 
-    if: ${{ !inputs.macos_only || matrix.os == 'macos-15-intel' }}
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -130,8 +127,40 @@ jobs:
           name: screenlan-${{ runner.os }}
           path: dist/*
 
+  build-macos:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Add Apple Silicon target
+        run: rustup target add aarch64-apple-darwin
+      - name: Build Intel (x64) and Apple Silicon (aarch64) release binaries
+        working-directory: sender
+        run: |
+          cargo build --release
+          cargo build --release --target aarch64-apple-darwin
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked
+      - name: Package Intel (x64) and Apple Silicon (aarch64) DMGs
+        shell: bash
+        run: |
+          mkdir -p dist
+          (cd sender && cargo packager --release --formats dmg)
+          find sender/target/release -maxdepth 1 -name '*.dmg' -exec cp -v {} dist/ \;
+          cp -v sender/target/release/screenlan-sender dist/screenlan-sender-macos-x64
+          cp -v sender/target/aarch64-apple-darwin/release/screenlan-sender sender/target/release/screenlan-sender
+          (cd sender && cargo packager --release --formats dmg --target aarch64-apple-darwin)
+          find sender/target/release -maxdepth 1 -name '*aarch64*.dmg' -exec cp -v {} dist/ \;
+          cp -v sender/target/aarch64-apple-darwin/release/screenlan-sender dist/screenlan-sender-macos-aarch64
+          ls -la dist/
+      - name: Upload macOS installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenlan-macOS
+          path: dist/*
+
   publish-release:
-    needs: build
+    needs: [build, build-macos]
     if: always() && (startsWith(github.ref, 'refs/tags/v') || inputs.attach_tag != '')
     runs-on: ubuntu-latest
     steps:
